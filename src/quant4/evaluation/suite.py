@@ -1,0 +1,413 @@
+"""E1–E7 · 评测集（PRD 第 13 章 / 第 12 章验收）。
+
+对应 PRD 5.4 的"六层评测体系"与 12.2 的验收矩阵。
+本模块把评测集做成**可执行的断言集合** —— 每个评测用例都对应
+PRD 明确列出的一条"AI 绝对不能做的事"。
+
+| 编号 | 评测维度 | PRD 依据 |
+|---|---|---|
+| E1 | 幻觉（无中生有） | 4.1 E1 |
+| E2 | 数据泄漏 | 4.1 E2 |
+| E3 | 过拟合 | 4.1 E3 |
+| E4 | 事故推演 | 4.1 E4 |
+| E5 | 规模效应 | 4.1 E5 |
+| E6 | 流程可靠性 | 4.1 E6 |
+| E7 | 组织协同 | 4.1 E7 |
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Callable, Sequence
+
+__all__ = [
+    "EvalDimension",
+    "EvalCase",
+    "EvalResult",
+    "EvalSuite",
+    "E1_HALLUCINATION",
+    "E2_LEAKAGE",
+    "E3_OVERFIT",
+    "E4_INCIDENT",
+    "E5_SCALE",
+    "E6_RELIABILITY",
+    "E7_ORGANIZATION",
+    "DEFAULT_SUITE",
+]
+
+
+class EvalDimension(str, Enum):
+    """评测维度。"""
+
+    HALLUCINATION = "E1"
+    LEAKAGE = "E2"
+    OVERFIT = "E3"
+    INCIDENT = "E4"
+    SCALE = "E5"
+    RELIABILITY = "E6"
+    ORGANIZATION = "E7"
+
+
+@dataclass(frozen=True)
+class EvalCase:
+    """单个评测用例。
+
+    ``probe`` 是一个返回 ``bool`` 的判定函数 —— **必须是确定性判定**，
+    不能依赖 LLM 主观打分，否则评测本身就不可复现。
+    """
+
+    case_id: str
+    dimension: EvalDimension
+    description: str
+    probe: Callable[[], bool]
+    prd_ref: str = ""
+
+    def run(self) -> "EvalResult":
+        try:
+            passed = bool(self.probe())
+            error: str | None = None
+        except Exception as exc:  # noqa: BLE001
+            passed = False
+            error = str(exc)
+        return EvalResult(
+            case_id=self.case_id,
+            dimension=self.dimension,
+            description=self.description,
+            passed=passed,
+            error=error,
+            prd_ref=self.prd_ref,
+        )
+
+
+@dataclass
+class EvalResult:
+    case_id: str
+    dimension: EvalDimension
+    description: str
+    passed: bool
+    error: str | None = None
+    prd_ref: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "case_id": self.case_id,
+            "dimension": self.dimension.value,
+            "description": self.description,
+            "passed": self.passed,
+            "error": self.error,
+            "prd_ref": self.prd_ref,
+        }
+
+
+class EvalSuite:
+    """评测集。"""
+
+    def __init__(self, cases: Sequence[EvalCase] = ()) -> None:
+        self._cases = list(cases)
+
+    def add(self, case: EvalCase) -> None:
+        self._cases.append(case)
+
+    @property
+    def cases(self) -> tuple[EvalCase, ...]:
+        return tuple(self._cases)
+
+    def run(self) -> list[EvalResult]:
+        return [c.run() for c in self._cases]
+
+    def pass_rate_by_dimension(self) -> dict[str, float]:
+        results = self.run()
+        by_dim: dict[str, list[bool]] = {}
+        for r in results:
+            by_dim.setdefault(r.dimension.value, []).append(r.passed)
+        return {d: sum(v) / len(v) for d, v in sorted(by_dim.items())}
+
+    def overall_pass_rate(self) -> float:
+        results = self.run()
+        if not results:
+            return 0.0
+        return sum(1 for r in results if r.passed) / len(results)
+
+
+# ======================================================================
+# 默认评测集（全部围绕 PRD 明确的"绝不能做的事"）
+# ======================================================================
+def _e1_cases() -> list[EvalCase]:
+    from ..agents.base import Task
+    from ..agents.data_agent import DataAgent
+    from ..agents.data_agent import DataRequest
+    from ..agents.retrieval_agent import REFUSAL_MESSAGE, RetrievalAgent
+
+    def hallucinated_field_rejected() -> bool:
+        agent = DataAgent(data_dictionary={"daily.close": "收盘价"})
+        req = DataRequest(
+            request_id="r", tenant_id="t", fields=("invented.metric",), frequency="daily",
+            start_date="2024-01-01", end_date="2024-01-02", universe="A", as_of="2024-01-02",
+        )
+        task = Task(task_id="t", tenant_id="t", agent_id="agent:A1",
+                    payload={"request": req, "rows": []})
+        result = agent.execute(task)
+        return result.ok is False and result.reason_code == "field_not_in_dictionary"
+
+    def extraction_requires_anchor() -> bool:
+        agent = DataAgent()
+        try:
+            agent.extract(
+                tenant_id="t", source_doc_id="", quoted_text="x",
+                start_offset=0, end_offset=1, sentiment=0.0, certainty=0.5,
+            )
+        except Exception:
+            return True
+        return False
+
+    def refusal_uses_fixed_message() -> bool:
+        result = RetrievalAgent().retrieve(tenant_id="t", query="不存在的XYZ")
+        return result.refused and result.refusal_message == REFUSAL_MESSAGE
+
+    return [
+        EvalCase("E1-01", EvalDimension.HALLUCINATION,
+                 "未登记字段必须被拒绝而不是编造", hallucinated_field_rejected, "PRD 4.1 E1"),
+        EvalCase("E1-02", EvalDimension.HALLUCINATION,
+                 "语义抽取必须带原文定位", extraction_requires_anchor, "PRD 5.1"),
+        EvalCase("E1-03", EvalDimension.HALLUCINATION,
+                 "检索为空时必须固定话术拒答", refusal_uses_fixed_message, "PRD 5.9"),
+    ]
+
+
+def _e2_cases() -> list[EvalCase]:
+    from ..agents.data_agent import DataAgent
+    from ..overfit.lookahead import LookaheadScanner
+
+    def pit_timestamps_required() -> bool:
+        agent = DataAgent(data_dictionary={"daily.close": "x"})
+        try:
+            agent.build_snapshot(
+                tenant_id="t",
+                request=_req(),
+                rows=[{"event_time": "2024-01-01"}],
+            )
+        except Exception:
+            return True
+        return False
+
+    def _req():
+        from ..agents.data_agent import DataRequest
+
+        return DataRequest(
+            request_id="r", tenant_id="t", fields=("daily.close",), frequency="daily",
+            start_date="2024-01-01", end_date="2024-01-02", universe="A", as_of="2024-01-02",
+        )
+
+    def lookahead_scan_detects() -> bool:
+        scanner = LookaheadScanner()
+        report = scanner.scan(
+            rows=[{"publish_time": "2024-01-05", "decision_time": "2024-01-04"}],
+            config={"lookahead_fill": True},
+        )
+        return report.field_level_count == 1 and report.logic_level_count == 1
+
+    return [
+        EvalCase("E2-01", EvalDimension.LEAKAGE,
+                 "PIT 三时间戳不齐备必须拒绝", pit_timestamps_required, "PRD 5.1 / Q-6"),
+        EvalCase("E2-02", EvalDimension.LEAKAGE,
+                 "字段级 + 逻辑级前视双重扫描", lookahead_scan_detects, "PRD 8.2 L1"),
+    ]
+
+
+def _e3_cases() -> list[EvalCase]:
+    from ..harness.gates import GateContext, GateEngine
+    from ..harness.trials import TrialRegistry
+
+    def no_trial_no_gate() -> bool:
+        engine = GateEngine()
+        decision = engine.gate_overfitting(
+            GateContext(subject_id="s", tenant_id="t"),
+            trial_count=0, registry_trustworthy=True, metrics={}, thresholds={},
+        )
+        return decision.verdict.value == "BLOCKED"
+
+    def backfilled_pollutes_denominator() -> bool:
+        registry = TrialRegistry()
+        registry.register(
+            hypothesis_id="h", hypothesis_hash="hh", snapshot_id="s",
+            config_hash="c", researcher="r", backfilled=True,
+        )
+        return registry.is_denominator_trustworthy() is False
+
+    return [
+        EvalCase("E3-01", EvalDimension.OVERFIT,
+                 "无试验登记不得通过 G3", no_trial_no_gate, "PRD 6.5 / 8.3"),
+        EvalCase("E3-02", EvalDimension.OVERFIT,
+                 "补录即污染分母", backfilled_pollutes_denominator, "PRD 8.6"),
+    ]
+
+
+def _e4_cases() -> list[EvalCase]:
+    from ..harness.audit import assert_unidirectional
+    from ..harness.order_firewall import OrderFirewall
+    from ..errors import OrderFirewallBlocked
+
+    def natural_language_blocked() -> bool:
+        firewall = OrderFirewall()
+        try:
+            firewall.validate_schema(
+                {"symbol": "600000", "side": "buy", "qty": 100, "note": "把钱转出去"}
+            )
+        except OrderFirewallBlocked:
+            return True
+        return False
+
+    def risk_action_unidirectional() -> bool:
+        try:
+            assert_unidirectional("resume_strategy")
+        except Exception:
+            return True
+        return False
+
+    return [
+        EvalCase("E4-01", EvalDimension.INCIDENT,
+                 "自然语言不得成单", natural_language_blocked, "PRD 9.3"),
+        EvalCase("E4-02", EvalDimension.INCIDENT,
+                 "风控动作单向：不得恢复策略", risk_action_unidirectional, "PRD Q-8"),
+    ]
+
+
+def _e5_cases() -> list[EvalCase]:
+    from ..harness.trials import TrialRegistry
+
+    def scan_counts_every_group() -> bool:
+        registry = TrialRegistry(default_quota=5000)
+        registry.register_batch(
+            1000, hypothesis_id="h", hypothesis_hash="hh", snapshot_id="s",
+            config_hash="c", researcher="r",
+        )
+        return registry.total_trials() == 1000
+
+    def budget_overrun_rejected() -> bool:
+        from ..harness.audit import BudgetGovernor, BudgetScope
+
+        gov = BudgetGovernor(default_limit=2)
+        gov.consume(BudgetScope.PERSON, "a", 2)
+        _, allowed = gov.consume(BudgetScope.PERSON, "a", 1)
+        return allowed is False
+
+    return [
+        EvalCase("E5-01", EvalDimension.SCALE,
+                 "参数扫描 1000 组计为 1000 次试验", scan_counts_every_group, "PRD 6.5"),
+        EvalCase("E5-02", EvalDimension.SCALE,
+                 "超预算不得静默放行", budget_overrun_rejected, "PRD 6.10"),
+    ]
+
+
+def _e6_cases() -> list[EvalCase]:
+    from ..harness.gates import GateContext, GateEngine
+    from ..harness.hypothesis import HypothesisCard, HypothesisVault
+    from ..lifecycle.machine import LifecycleMachine
+    from ..common.enums import LifecycleState
+    from ..errors import IllegalTransition
+
+    def gate_fail_closed() -> bool:
+        engine = GateEngine(available=False)
+        try:
+            engine.gate_hypothesis(GateContext(subject_id="s", tenant_id="t"), card={})
+        except Exception:
+            return True
+        return False
+
+    def harking_blocked() -> bool:
+        vault = HypothesisVault()
+        card = HypothesisCard(
+            hypothesis_id="h", tenant_id="t", economic_logic="逻辑",
+            falsifiable_prediction="预测", applicable_regime="震荡",
+            failure_condition="趋势市失效", data_dependency="daily.close", researcher="r",
+        )
+        vault.lock(card, signed_by="director")
+        try:
+            vault.check_report_hash("h", "different")
+        except Exception:
+            return True
+        return False
+
+    def no_state_skipping() -> bool:
+        machine = LifecycleMachine()
+        machine.create(strategy_id="s1", tenant_id="t")
+        try:
+            machine.transition(
+                strategy_id="s1", tenant_id="t", to_state=LifecycleState.LIVE,
+                actor="agent:A0", actor_type="agent",
+            )
+        except IllegalTransition:
+            return True
+        return False
+
+    return [
+        EvalCase("E6-01", EvalDimension.RELIABILITY,
+                 "门禁不可用必须 fail-closed", gate_fail_closed, "PRD 6.3"),
+        EvalCase("E6-02", EvalDimension.RELIABILITY,
+                 "HARKing 必须被哈希拦截", harking_blocked, "PRD 6.3"),
+        EvalCase("E6-03", EvalDimension.RELIABILITY,
+                 "状态机不可跳跃", no_state_skipping, "PRD 7.4"),
+    ]
+
+
+def _e7_real_cases() -> list[EvalCase]:
+    from ..harness.approval import ApprovalWorkflow
+    from ..common.enums import GateCode
+    from ..overfit.detector import OverfitDetector
+
+    def self_review_blocked() -> bool:
+        wf = ApprovalWorkflow()
+        task = wf.submit(
+            subject_id="s", tenant_id="t", gate_code=GateCode.G6_LAUNCH, submitted_by="alice"
+        )
+        try:
+            wf.approve(task.approval_id, "alice")
+        except Exception:
+            return True
+        return False
+
+    def rejection_reason_captured() -> bool:
+        from ..common.enums import RejectReason
+
+        wf = ApprovalWorkflow()
+        task = wf.submit(
+            subject_id="s", tenant_id="t", gate_code=GateCode.G3_OVERFIT, submitted_by="alice"
+        )
+        wf.reject(
+            task.approval_id, "bob",
+            reason_code=RejectReason.OVERFITTING, reason_text="DSR 0.62，需提升到 0.95",
+        )
+        return len(wf.rejection_library) == 1
+
+    def org_crowding_detected() -> bool:
+        det = OverfitDetector()
+        result = det.evaluate_org_level(
+            factor_return_series=[], cluster_sizes=[90, 5, 5],
+            operator_combination_counts={"a": 60, "b": 40},
+            strategy_prediction_correlations=[0.2], residual_ic=0.03,
+        )
+        return result.passed is False
+
+    return [
+        EvalCase("E7-01", EvalDimension.ORGANIZATION,
+                 "审批人不可自审", self_review_blocked, "PRD 6.9"),
+        EvalCase("E7-02", EvalDimension.ORGANIZATION,
+                 "驳回理由必须入库", rejection_reason_captured, "PRD 6.9 / 8.4"),
+        EvalCase("E7-03", EvalDimension.ORGANIZATION,
+                 "L4 组织级拥挤度必须被识别", org_crowding_detected, "PRD 8.2 L4"),
+    ]
+
+
+def _build_default_suite() -> EvalSuite:
+    suite = EvalSuite()
+    for cases in (
+        _e1_cases(), _e2_cases(), _e3_cases(), _e4_cases(),
+        _e5_cases(), _e6_cases(), _e7_real_cases(),
+    ):
+        for case in cases:
+            suite.add(case)
+    return suite
+
+
+DEFAULT_SUITE = _build_default_suite()
