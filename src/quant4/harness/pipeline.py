@@ -56,6 +56,7 @@ from .supply_chain import (
     ImageSignature,
     SupplyChainPolicy,
 )
+from .strategy import StrategyRegistry
 from .repro import ReproEngine, ReproLevel
 from .repro_ops import ReproOrchestrator
 from .release import DualReleasePolicy, ReleaseScenario
@@ -303,6 +304,7 @@ class GatePipeline:
         determinism_registry: DeterminismRegistry | None = None,
         isolation: TenantIsolation | None = None,
         appeal_channel: AppealChannel | None = None,
+        strategy_registry: StrategyRegistry | None = None,
     ) -> None:
         self.engine = engine or GateEngine()
         self.release_policy = release_policy or DualReleasePolicy()
@@ -318,6 +320,8 @@ class GatePipeline:
         )
         #: 供应链闸门（PRD 12.4：依赖锁 + SBOM + 镜像签名）
         self._supply_chain_policy = SupplyChainPolicy()
+        #: 策略登记表（PRD 11.1 STRATEGY 实体 —— 策略状态的唯一真源）
+        self._strategy_registry = strategy_registry
 
     # ==================================================================
     # 供应链取证（PRD 12.4）
@@ -735,12 +739,33 @@ class GatePipeline:
         if not rollback_plan:
             gaps.append("缺少回滚方案")
 
+        # --- 8. 策略实体落库（PRD 11.1 STRATEGY） ---
+        # 上线通过 ≠ 额度已落库 —— 必须把额度**持久化**到策略实体，
+        # 否则"这个策略现在有多少额度"这个问题无解
+        # （approved_quota 只是放行决策的瞬时返回值，没人存）。
+        if self._strategy_registry is not None:
+            strategy = self._strategy_registry.get(ctx.subject_id)
+            # 额度必须与容量上限匹配（PRD 6.3 G6 第①项）
+            if release.granted_quota is not None:
+                if release.granted_quota > strategy.capacity_cap > 0:
+                    gaps.append(
+                        f"授予额度 {release.granted_quota} 超过容量上限 "
+                        f"{strategy.capacity_cap}"
+                    )
+        strategy_metrics = (
+            self._strategy_registry.snapshot(ctx.subject_id)
+            if self._strategy_registry is not None
+            and self._strategy_registry.exists(ctx.subject_id)
+            else None
+        )
+
         metrics = {
             "release_approved": release.approved,
             "release_gaps": release.gaps,
             "granted_quota": release.granted_quota,
             "quota_multiplier_cap": release.quota_multiplier_cap,
             "ramp_schedule": release.ramp_schedule,
+            "strategy": strategy_metrics,
             "repro": repro.to_dict() if repro else None,
             "determinism_ok": determinism_ok,
             "holdout_passed": evidence.holdout_passed,

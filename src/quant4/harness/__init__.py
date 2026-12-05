@@ -152,6 +152,11 @@ from .launch_repro import (
     LaunchReproCheck,
     LaunchReproPolicy,
 )
+from .strategy import (
+    QuotaGrant,
+    Strategy,
+    StrategyRegistry,
+)
 from .rejection_library import (
     GapMetric,
     RejectionLibrary,
@@ -529,4 +534,8 @@ __all__ = [
     "LaunchReproPolicy",
     "LaunchReproCheck",
     "LAUNCH_REQUIRED_REPRO_LEVEL",
+    # STRATEGY 实体（PRD 11.1）
+    "Strategy",
+    "StrategyRegistry",
+    "QuotaGrant",
 ]
