@@ -23,6 +23,14 @@ from ..common.enums import GateCode, RejectReason, Verdict
 from ..common.hashing import hash_obj
 from ..common.utils import utc_now
 from ..errors import GateUnavailable, ReasonCode, ValidationError
+from .launch_repro import LAUNCH_REQUIRED_REPRO_LEVEL
+
+#: 上线可接受的复现级别集合 —— **L2 是门槛，L3 更严也接受**。
+#: 只放行 L2 会让已经做过 L3 撮合级复现的策略被无谓拦下，
+#: 那不是严谨，是形式主义。
+_ACCEPTED_REPRO_LEVELS = frozenset(
+    {LAUNCH_REQUIRED_REPRO_LEVEL.value, "L3"}
+)
 
 __all__ = [
     "GateDecision",
@@ -591,10 +599,25 @@ class GateEngine:
         stress_test_passed: bool,
         rollback_plan: str | None,
         submitted_by: str | None = None,
+        repro_level: str | None = None,
+        repro_consistent: bool | None = None,
+        deterministic_baseline_verified: bool | None = None,
     ) -> GateDecision:
         """G6：额度与容量匹配 + 相关性与边际贡献 + 压力测试 + 回滚方案 + 双人放行。
 
         **无"临时额度"通道**：单人同意或缺项一律否决。
+
+        **复现级别要求 L2**（PRD 10.2）——
+        这是本门新增的硬约束：**上线评审要求逐日级一致**。
+
+        为什么必须在这一关拦：
+
+        - L1 只保证绩效指标一致，而**绩效指标一致掩盖不了路径差异** ——
+          两条完全不同的日收益序列可能算出同样的年化收益，
+          但风险暴露、流动性占用、回撤形态完全不同。
+          投委会批的是"这条策略"，不是"这个数字"。
+        - 复现的三级标准实现得再好，**上线门不查它就等于没有** ——
+          那复现就退化成事后举证工具，而不是事前准入工具。
         """
         self._ensure_available()
 
@@ -616,6 +639,30 @@ class GateEngine:
         if not rollback_plan:
             gaps.append("缺少回滚方案")
 
+        # --- 复现级别（PRD 10.2 / Q-2）---
+        # 缺项即拒绝 —— 不能"没传就当过了"
+        if repro_level is None:
+            gaps.append(
+                f"未提供复现级别 —— 上线要求至少 {LAUNCH_REQUIRED_REPRO_LEVEL.value}"
+                "（PRD 10.2：上线评审要求逐日级一致）"
+            )
+        elif repro_level not in _ACCEPTED_REPRO_LEVELS:
+            gaps.append(
+                f"复现级别 {repro_level} 未达上线要求 "
+                f"{LAUNCH_REQUIRED_REPRO_LEVEL.value}"
+                "（PRD 10.2：上线评审要求逐日级一致）"
+            )
+        if repro_consistent is None:
+            gaps.append("未提供复现比对结果")
+        elif not repro_consistent:
+            gaps.append("复现比对不一致")
+        # 声明了非确定性的策略必须有已验证的确定性基线（PRD 10.4）
+        if deterministic_baseline_verified is False:
+            gaps.append(
+                "确定性基线未通过验证"
+                "（PRD 10.4：声明 nondeterministic=true 须有确定性基线）"
+            )
+
         metrics = {
             "approver_1": approver_1,
             "approver_2": approver_2,
@@ -624,6 +671,12 @@ class GateEngine:
             "marginal_information_ratio": marginal_information_ratio,
             "stress_test_passed": stress_test_passed,
             "rollback_plan_present": bool(rollback_plan),
+            "repro_level": repro_level,
+            "repro_consistent": repro_consistent,
+            "deterministic_baseline_verified": deterministic_baseline_verified,
+        }
+        thresholds = {
+            "required_repro_level": LAUNCH_REQUIRED_REPRO_LEVEL.value,
         }
         if gaps:
             return self._new_decision(
@@ -631,11 +684,15 @@ class GateEngine:
                 ctx,
                 Verdict.REJECT,
                 metrics=metrics,
-                reject_reason_code=RejectReason.INSUFFICIENT_CAPACITY.value,
+                thresholds=thresholds,
+                reject_reason_code=RejectReason.DATA_PROBLEM.value,
                 reject_detail="；".join(gaps),
                 gaps=gaps,
             )
-        return self._new_decision(GateCode.G6_LAUNCH, ctx, Verdict.PASS, metrics=metrics)
+        return self._new_decision(
+            GateCode.G6_LAUNCH, ctx, Verdict.PASS,
+            metrics=metrics, thresholds=thresholds,
+        )
 
     # ==================================================================
     # G7 · 灰度门

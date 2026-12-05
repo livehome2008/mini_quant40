@@ -147,6 +147,11 @@ from .memory import (
     MemoryScope,
     MemoryStore,
 )
+from .launch_repro import (
+    LAUNCH_REQUIRED_REPRO_LEVEL,
+    LaunchReproCheck,
+    LaunchReproPolicy,
+)
 from .rejection_library import (
     GapMetric,
     RejectionLibrary,
@@ -520,4 +525,8 @@ __all__ = [
     "RejectionPattern",
     "RejectionSearchResult",
     "GapMetric",
+    # 上线复现级别闸门 (PRD 10.2 / 10.4)
+    "LaunchReproPolicy",
+    "LaunchReproCheck",
+    "LAUNCH_REQUIRED_REPRO_LEVEL",
 ]

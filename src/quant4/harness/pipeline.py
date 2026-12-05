@@ -50,6 +50,7 @@ from .appeal import AppealChannel, TwoStageScreener
 from .determinism import BaselineGate, DeterminismRegistry
 from .gates import GateContext, GateDecision, GateEngine
 from .isolation import TenantContext, TenantIsolation
+from .launch_repro import LaunchReproPolicy
 from .repro import ReproEngine, ReproLevel
 from .repro_ops import ReproOrchestrator
 from .release import DualReleasePolicy, ReleaseScenario
@@ -262,6 +263,11 @@ class GatePipeline:
         self.isolation = isolation or TenantIsolation()
         self.appeal_channel = appeal_channel or AppealChannel()
         self._repro_engine = ReproEngine()
+        #: 上线复现级别闸门 —— **L2 规则的唯一真源**
+        self._launch_repro_policy = LaunchReproPolicy(
+            repro_engine=self._repro_engine,
+            determinism_registry=self.determinism_registry,
+        )
 
     # ==================================================================
     # G1 · 取证式数据门
@@ -561,23 +567,24 @@ class GatePipeline:
             gaps.extend(release.gaps)
 
         # --- 2. L2 逐日级复现（PRD 10.2：上线评审要求） ---
+        # **规则的所有权在 LaunchReproPolicy** —— 这里只做取证与转交。
+        # 之前这段逻辑在本文件里复制了一份，导致 GateEngine 与 Pipeline
+        # 各有一套判定标准 —— 同一个 PRD 条款两种解释，
+        # 迟早会有一边漏掉。单一真源是这里最该保证的事。
         if L2_REPRO_REQUIRED_FOR_LAUNCH:
-            if repro is None:
-                blocked.append("未提交复现取证材料（上线要求 L2 逐日级一致）")
-            elif not repro.has(ReproLevel.L2_DAILY):
-                blocked.append(
-                    "缺少 L2 逐日级复现结论"
-                    f"（已验证级别: {sorted(l.value for l in repro.levels_verified)}）"
-                )
-            elif repro.max_abs_diff_by_level.get(
-                ReproLevel.L2_DAILY.value, 0.0
-            ) > self._repro_engine.DEFAULT_TOLERANCES[ReproLevel.L2_DAILY]:
-                blocked.append(
-                    f"L2 逐日级差异 "
-                    f"{repro.max_abs_diff_by_level.get(ReproLevel.L2_DAILY.value, 0.0):.3e} "
-                    f"超过容差 "
-                    f"{self._repro_engine.DEFAULT_TOLERANCES[ReproLevel.L2_DAILY]:.0e}"
-                )
+            repro_check = self._launch_repro_policy.check_evidence(
+                run_id=ctx.subject_id,
+                levels_verified=repro.levels_verified if repro else frozenset(),
+                max_abs_diff_by_level=(
+                    repro.max_abs_diff_by_level if repro else {}
+                ),
+                stages=determinism_stages,
+            )
+            if not repro_check.passed:
+                blocked.extend(repro_check.gaps)
+            repro_metrics = repro_check.to_dict()
+        else:
+            repro_metrics = {}
 
         # --- 3. 确定性标注率 100% + 基线（PRD 10.4） ---
         determinism_ok, determinism_reasons = BaselineGate(

@@ -251,6 +251,7 @@ def test_full_research_flow_through_all_gates(platform):
         marginal_information_ratio=0.3, stress_test_passed=True,
         rollback_plan="48h 内回滚到 paper",
         submitted_by="R1:alice",
+        repro_level="L2", repro_consistent=True,
     )
     assert g6.verdict is Verdict.PASS
 

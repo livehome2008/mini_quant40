@@ -409,8 +409,124 @@ def test_g6_passes_clean():
         marginal_information_ratio=0.3,
         stress_test_passed=True,
         rollback_plan="plan",
+        repro_level="L2",
+        repro_consistent=True,
     )
     assert decision.verdict == Verdict.PASS
+
+
+# ======================================================================
+# G6 复现级别（PRD 10.2：上线评审要求 L2）
+# ======================================================================
+def test_g6_requires_repro_level():
+    """**缺项即拒绝** —— 不能"没传就当过了"。"""
+    engine = GateEngine()
+    decision = engine.gate_launch(
+        _ctx(),
+        approver_1="alice",
+        approver_2="bob",
+        quota_matches_capacity=True,
+        portfolio_correlation=0.1,
+        marginal_information_ratio=0.3,
+        stress_test_passed=True,
+        rollback_plan="plan",
+    )
+    assert decision.verdict == Verdict.REJECT
+    assert any("复现级别" in g for g in decision.gaps)
+
+
+def test_g6_rejects_l1_repro_level():
+    """**L1 不够** —— 绩效指标一致掩盖不了路径差异。"""
+    engine = GateEngine()
+    decision = engine.gate_launch(
+        _ctx(),
+        approver_1="alice",
+        approver_2="bob",
+        quota_matches_capacity=True,
+        portfolio_correlation=0.1,
+        marginal_information_ratio=0.3,
+        stress_test_passed=True,
+        rollback_plan="plan",
+        repro_level="L1",
+        repro_consistent=True,
+    )
+    assert decision.verdict == Verdict.REJECT
+    assert any("复现级别" in g for g in decision.gaps)
+
+
+def test_g6_rejects_inconsistent_repro():
+    engine = GateEngine()
+    decision = engine.gate_launch(
+        _ctx(),
+        approver_1="alice",
+        approver_2="bob",
+        quota_matches_capacity=True,
+        portfolio_correlation=0.1,
+        marginal_information_ratio=0.3,
+        stress_test_passed=True,
+        rollback_plan="plan",
+        repro_level="L2",
+        repro_consistent=False,
+    )
+    assert decision.verdict == Verdict.REJECT
+    assert any("复现比对不一致" in g for g in decision.gaps)
+
+
+def test_g6_accepts_l3_repro_level():
+    """L3 优于 L2 —— 更严的级别应当放行。"""
+    engine = GateEngine()
+    decision = engine.gate_launch(
+        _ctx(),
+        approver_1="alice",
+        approver_2="bob",
+        quota_matches_capacity=True,
+        portfolio_correlation=0.1,
+        marginal_information_ratio=0.3,
+        stress_test_passed=True,
+        rollback_plan="plan",
+        repro_level="L3",
+        repro_consistent=True,
+    )
+    assert decision.verdict == Verdict.PASS
+
+
+def test_g6_rejects_missing_deterministic_baseline():
+    """声明了非确定性的策略必须有已验证的确定性基线（PRD 10.4）。"""
+    engine = GateEngine()
+    decision = engine.gate_launch(
+        _ctx(),
+        approver_1="alice",
+        approver_2="bob",
+        quota_matches_capacity=True,
+        portfolio_correlation=0.1,
+        marginal_information_ratio=0.3,
+        stress_test_passed=True,
+        rollback_plan="plan",
+        repro_level="L2",
+        repro_consistent=True,
+        deterministic_baseline_verified=False,
+    )
+    assert decision.verdict == Verdict.REJECT
+    assert any("确定性基线" in g for g in decision.gaps)
+
+
+def test_g6_records_repro_in_metrics():
+    """判定依据必须落进 metrics —— 否则事后无法复核。"""
+    engine = GateEngine()
+    decision = engine.gate_launch(
+        _ctx(),
+        approver_1="alice",
+        approver_2="bob",
+        quota_matches_capacity=True,
+        portfolio_correlation=0.1,
+        marginal_information_ratio=0.3,
+        stress_test_passed=True,
+        rollback_plan="plan",
+        repro_level="L2",
+        repro_consistent=True,
+    )
+    assert decision.metrics_snapshot["repro_level"] == "L2"
+    assert decision.thresholds["required_repro_level"] == "L2"
 
 
 # ======================================================================
