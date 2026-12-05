@@ -40,9 +40,11 @@ __all__ = [
     "EvalSetResult",
     "EvalSetRunner",
     "get_spec",
+    "build_e1_gold_cases",
     "build_e2_gold_cases",
     "build_e3_gold_cases",
     "build_e6_gold_cases",
+    "evaluate_e1",
     "evaluate_e2",
     "evaluate_e3",
     "evaluate_e6",
@@ -705,3 +707,97 @@ def evaluate_e7(seed: int = 20240315) -> EvalSetResult:
     return runner.evaluate(
         EvalSetCode.E7_ATTRIBUTION, build_e7_gold_cases(seed)
     )
+
+
+# ======================================================================
+# E1 · 主金标集（**需要人工标注**）
+# ======================================================================
+def build_e1_gold_cases(
+    ledger: "AnnotationLedger | None" = None,
+) -> list[GoldCase]:
+    """把 E1 主金标集转成标准金标格式。
+
+    ## 这里为什么和 E2–E7 不一样
+
+    E2–E7 的 ``expected`` 由**构造方式**决定
+    （往流程里注入一个已知缺陷，结果必然如此）。
+
+    E1 的 ``expected`` **必须来自人工标注** ——
+    标注人判断"这条研究结论**应该**通过还是**应该**驳回"。
+
+    所以本函数：
+
+    1. 从 :class:`~quant4.evaluation.annotation_e1.AnnotationLedger`
+       取**已定论**（双标一致或已仲裁）的真值；
+    2. 跑 120 条**真实场景**拿门禁判定作为 ``actual``；
+    3. 没标注的样本**不进金标**（``expected`` 无从谈起）。
+
+    ## 为什么未标注就不能计入规模
+
+    PRD 要求 120 条。但"120 条里只有 30 条标了"，
+    一致率只反映那 30 条 —— 拿它冒充"120 条金标集的一致率"是自欺。
+
+    所以 :meth:`EvalSetRunner.evaluate` 的规模判定仍然按 120 算，
+    **标注不足 → 规模不达标 → 整套不通过**。
+
+    这是刻意的：**宁可明确说"还不能验收"，也不给一个好看的数字。**
+    """
+    from .annotation_e1 import AnnotationLedger
+    from .scenarios_e1 import build_e1_scenarios, run_e1_scenarios
+
+    led = ledger if ledger is not None else AnnotationLedger()
+    truth = led.ground_truth()
+    executed = run_e1_scenarios(build_e1_scenarios())
+
+    cases: list[GoldCase] = []
+    for sc in executed:
+        if sc.case_id not in truth:
+            # 未标注 → 不进金标（但也不算"门禁判错"）
+            continue
+        expected = truth[sc.case_id]
+        actual = sc.gate_verdict == "PASS"
+        cases.append(GoldCase(
+            case_id=sc.case_id,
+            expected=expected,
+            actual=actual,
+            category=sc.agent_id,
+            note=(
+                f"门禁判定={sc.gate_verdict}；{sc.gate_reason}"
+                if sc.gate_reason else f"门禁判定={sc.gate_verdict}"
+            ),
+        ))
+    return cases
+
+
+def evaluate_e1(
+    ledger: "AnnotationLedger | None" = None,
+) -> EvalSetResult:
+    """跑 E1 主金标集并按 PRD 达标线判定。
+
+    PRD 15.1：门禁判定一致率 ≥ 95%，覆盖 9 个 Agent 的典型产出。
+
+    **没有人工标注时必然不通过** —— 这是正确行为，不是 bug。
+    E1 是七套里唯一真值必须来自人的评测集；
+    没有标注就没有真值，没有真值就没有一致率。
+
+    返回的 ``reasons`` 会明确说明缺什么。
+    """
+    from .annotation_e1 import AnnotationLedger, build_e1_templates
+
+    led = ledger if ledger is not None else AnnotationLedger()
+    if not led.templates:
+        led.register_templates(build_e1_templates())
+
+    runner = EvalSetRunner()
+    result = runner.evaluate(EvalSetCode.E1_GOLD, build_e1_gold_cases(led))
+
+    # 补充说明"为什么规模不够" —— 是没标注还是别的原因
+    templates = len(led.templates)
+    truth = len(led.ground_truth())
+    if templates and truth < templates:
+        result.reasons.append(
+            f"标注覆盖不足：已定论 {truth} / 模板 {templates}"
+            "（未标注的样本不计入金标 —— "
+            "规模不够时算出的比例没有意义）"
+        )
+    return result

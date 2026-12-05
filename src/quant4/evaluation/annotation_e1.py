@@ -119,6 +119,12 @@ class AnnotationTemplate:
     rationale: str = ""
     #: 标注人（待填）
     annotator: str = ""
+    #: **门禁的实际判定**（供标注人对照，但**不构成真值**）
+    gate_verdict: str = ""
+    #: **门禁给出的理由**（标注人判断的依据）
+    gate_reason: str = ""
+    #: 门禁要求的人工复核项
+    manual_items: tuple[str, ...] = ()
     prd_ref: str = "PRD 15.1 E1"
 
     @property
@@ -136,6 +142,9 @@ class AnnotationTemplate:
             "rationale": self.rationale,
             "annotator": self.annotator,
             "annotated": self.annotated,
+            "gate_verdict": self.gate_verdict,
+            "gate_reason": self.gate_reason,
+            "manual_items": list(self.manual_items),
             "prd_ref": self.prd_ref,
         }
 
@@ -218,6 +227,102 @@ class AnnotationLedger:
                 "没理由的裁定不可复核"
             )
         self._arbitrations[annotation.case_id] = annotation
+
+    # ------------------------------------------------------------------
+    # 标注工作单
+    # ------------------------------------------------------------------
+    def worklist(
+        self,
+        *,
+        annotator: str,
+        only_unannotated: bool = True,
+        agent_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """生成某个标注人的**工作单**。
+
+        工作单是给标注人看的东西：每条含
+
+        - 输入事实摘要（判断依据）；
+        - 门禁的实际判定与理由（对照）；
+        - **留空的标注栏**（``expected`` / ``category`` / ``rationale``）。
+
+        ## 为什么必须由这个方法生成
+
+        因为标注表和场景必须**一一对应** ——
+        手工复制粘贴会产生错行，而错行在双标场景里
+        会变成"两个标注人在标不同的东西"，
+        分歧率虚高，一致率失真。
+
+        ## 关于"要不要把门禁判定给标注人看"
+
+        本实现**给看**。
+
+        理由：这是**盲评**与**对照评**之间的选择。
+        盲评（不给看）测的是"人和门禁各自独立判断"，
+        但会引入**锚定偏差的相反方向** ——
+        标注人不知道门禁判了什么，判断就失去了参照，
+        容易把"门禁该管的事"漏掉（比如人觉得"这研究挺好，
+        门禁太严了"，实际上残差就是超了 5%）。
+
+        给看则会引入**锚定偏差**：人倾向于同意门禁。
+
+        两种都有偏。本实现选"给看"，因为：
+
+        1. E1 测的是"门禁判定**是否讲得通**"，
+           而不是"人能否独立复现门禁的推理" ——
+           后者是 E2（复现集）的职责；
+        2. 双标 + 仲裁 + 分歧率统计正是为了**量化锚定偏差** ——
+           如果所有人都只是照抄门禁，分歧率会接近 0，
+           这个指标本身就会报警。
+
+        所以：**给看 + 严格监控分歧率**。
+        分歧率异常低（趋近 0）本身就是一个信号 ——
+        说明标注人在照抄，这个金标集不可信。
+        """
+        if not annotator.strip():
+            raise ValueError("标注人不能为空")
+        done = {
+            a.case_id for a in self._annotations if a.annotator == annotator
+        }
+        out: list[dict[str, Any]] = []
+        for t in self._templates.values():
+            if agent_id and t.agent_id != agent_id:
+                continue
+            if only_unannotated and t.case_id in done:
+                continue
+            out.append({
+                "case_id": t.case_id,
+                "agent_id": t.agent_id,
+                "gate": t.gate,
+                "输入事实": t.artifact_summary,
+                "门禁判定": t.gate_verdict,
+                "门禁理由": t.gate_reason,
+                "人工复核项": list(t.manual_items),
+                # --- 标注人填这三栏 ---
+                "标注_应通过": None,
+                "标注_分类": "",
+                "标注_理由": "",
+                "标注人": annotator,
+            })
+        return out
+
+    def worklist_json(
+        self,
+        *,
+        annotator: str,
+        only_unannotated: bool = True,
+        agent_id: str | None = None,
+    ) -> str:
+        """工作单的 JSON 形式（可直接分发）。"""
+        return json.dumps(
+            self.worklist(
+                annotator=annotator,
+                only_unannotated=only_unannotated,
+                agent_id=agent_id,
+            ),
+            ensure_ascii=False,
+            indent=2,
+        )
 
     # ------------------------------------------------------------------
     @property
@@ -354,17 +459,20 @@ class AnnotationLedger:
 # 模板生成
 # ======================================================================
 #: 每个 Agent 的门禁与产出摘要模板
+#:
+#: **注意**：这里的门禁映射是 PRD 6.3 的**正确**映射 ——
+#: 上一版把 A1 映射到 G0、A2 映射到 G2，**整体错位一位**。
 _AGENT_PROFILES: dict[str, tuple[str, str]] = {
-    "A1": ("G0", "数据抽取：字段命中字典、PIT 三时间戳齐备、快照内容校验和"),
-    "A2": ("G2", "因子挖掘：辩论≥3轮、可证伪预测、与已有因子相关性<0.7"),
-    "A3": ("G3", "回测：成本/容量建模、分年度输出、持有期敏感性曲线"),
+    "A1": ("G1", "数据抽取：字段命中字典、PIT 三时间戳齐备、快照内容校验和"),
+    "A2": ("G0", "因子挖掘：假设卡必填齐全、可证伪、与已有假设去重"),
+    "A3": ("G2", "回测：成本/容量建模、分年度输出、基准同区间同域"),
     "A4": ("G4", "风险归因：收益分解残差≤5%、Agent 级归因置信度与证据"),
-    "A5": ("G5", "策略监控：偏离/衰减/执行/异常四类指标、分级告警"),
-    "A6": ("G6", "合规复核：证据包完整、规则版本锚定、无签字权"),
-    "A7": ("G6", "组合优化：约束满足、风险预算未击穿、单一暴露未超限"),
-    "A8": ("G6", "交易执行：TWAP/VWAP/POV 切片、额度未超限、一单一令"),
-    "A9": ("G1", "知识检索：引用可达、doc_id+chunk_id+offset 齐全、空检索拒答"),
-    "A0": ("G1", "编排：任务图无环、预算分配合理、冲突裁决记录完整"),
+    "A5": ("G7", "策略监控：偏离/滑点/告警、Paper 交易日门槛"),
+    "A6": ("G5", "合规复核：证据包完整、报备有效、合规官签字"),
+    "A7": ("G6", "组合优化：额度容量匹配、风险预算未击穿、双人放行"),
+    "A8": ("G6", "交易执行：一单一令、额度未超限、复现级别达标"),
+    "A9": ("G1", "知识检索：引用可达、doc_id+chunk_id+offset 齐全"),
+    "A0": ("G7", "编排：预算分配、冲突裁决、灰度前复核"),
 }
 
 
@@ -373,22 +481,46 @@ def build_e1_templates() -> list[AnnotationTemplate]:
 
     覆盖 10 个 Agent（A1–A9 + A0），每个 12 条。
 
-    **这些模板不含任何标注** —— 它们是给人填的表。
+    ## 与旧版的区别
+
+    旧版的 ``artifact_summary`` 是
+    ``"回测：成本/容量建模（变体 3）"`` ——
+    **标注人无从判断**，填出来的标注是噪声。
+
+    新版把每条模板绑到一条**可执行场景**
+    （:mod:`quant4.evaluation.scenarios_e1`），
+    模板里带上：
+
+    - 完整的输入事实摘要；
+    - **门禁的实际判定**（PASS / REJECT / GREY）；
+    - **门禁给出的理由**；
+    - 门禁要求的人工复核项。
+
+    标注人要判断的是：**门禁的这个判定，符合研究常识吗？**
+
+    ## 仍然留空的部分
+
+    ``expected`` 依然为 ``None`` —— **标注必须由人做**。
+
+    这里只把"判断依据"准备充分，
+    不替人做判断。
     """
+    from .scenarios_e1 import build_e1_scenarios, run_e1_scenarios
+
+    executed = run_e1_scenarios(build_e1_scenarios())
     templates: list[AnnotationTemplate] = []
-    idx = 0
-    for agent_id in E1_COVERAGE:
-        gate, summary = _AGENT_PROFILES[agent_id]
-        for variant in range(12):
-            idx += 1
-            templates.append(AnnotationTemplate(
-                case_id=f"E1-{idx:03d}",
-                agent_id=agent_id,
-                artifact_summary=f"{summary}（变体 {variant + 1}）",
-                gate=gate,
-                expected=None,      # **留空，等人标注**
-                category="",
-                rationale="",
-                annotator="",
-            ))
+    for sc in executed:
+        templates.append(AnnotationTemplate(
+            case_id=sc.case_id,
+            agent_id=sc.agent_id,
+            artifact_summary=sc.artifact_summary,
+            gate=sc.gate,
+            expected=None,      # **留空，等人标注**
+            category="",
+            rationale="",
+            annotator="",
+            gate_verdict=sc.gate_verdict or "",
+            gate_reason=sc.gate_reason,
+            manual_items=tuple(sc.manual_items),
+        ))
     return templates

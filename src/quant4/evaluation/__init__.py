@@ -41,6 +41,16 @@ from .annotation_e1 import (
     AnnotationTemplate,
     build_e1_templates,
 )
+from .scenarios_e1 import (
+    E1_AGENT_GATES,
+    E1_PER_AGENT,
+    E1_REQUIRED_SIZE,
+    E1Scenario,
+    E1ScenarioRunner,
+    build_e1_scenarios,
+    run_e1_scenarios,
+    validate_e1_scenarios,
+)
 from .attribution_e7 import (
     AttributionEvalSet,
     AttributionSample,
@@ -150,5 +160,14 @@ __all__ = [
     "AnnotationLedger",
     "AnnotationTemplate",
     "build_e1_templates",
+    # E1 可执行场景
+    "E1Scenario",
+    "E1ScenarioRunner",
+    "build_e1_scenarios",
+    "run_e1_scenarios",
+    "validate_e1_scenarios",
+    "E1_AGENT_GATES",
+    "E1_REQUIRED_SIZE",
+    "E1_PER_AGENT",
     "get_spec",
 ]
