@@ -642,3 +642,66 @@ def evaluate_e5(seed: int = 20240315) -> EvalSetResult:
     return runner.evaluate(
         EvalSetCode.E5_HALLUCINATION, build_e5_gold_cases(seed)
     )
+
+
+def build_e7_gold_cases(seed: int = 20240315) -> list[GoldCase]:
+    """把 E7 归因样本转成标准金标格式。
+
+    ``expected=True`` 表示"**归因正确**"。
+
+    判定口径分两类：
+    - 单因：Top-1 命中即正确；
+    - **多因并存**：必须标记"不可分离"才算正确。
+      硬选一个 Top-1 即使"碰巧选对"也算错 ——
+      因为它给出的是虚假的高置信度。
+    """
+    from .attribution_e7 import build_e7_samples
+    from ..harness.diagnosis import FiveStepDiagnosisRunner
+
+    runner = FiveStepDiagnosisRunner()
+    cases: list[GoldCase] = []
+    for sample in build_e7_samples(seed):
+        outcome = runner.diagnose(
+            strategy_id=f"st-{sample.sample_id}",
+            data_ok=sample.data_ok,
+            data_detail=sample.data_detail,
+            factor_ok=sample.factor_ok,
+            factor_detail=sample.factor_detail,
+            portfolio_ok=sample.portfolio_ok,
+            portfolio_detail=sample.portfolio_detail,
+            execution_ok=sample.execution_ok,
+            execution_detail=sample.execution_detail,
+            market_ok=sample.market_ok,
+            market_detail=sample.market_detail,
+            severities=sample.severities,
+        )
+        if sample.expected_unattributable:
+            actual = outcome.unattributable
+            note = "多因并存 → 须标记不可分离"
+        else:
+            actual = (
+                outcome.root_cause_step.value
+                if outcome.root_cause_step else ""
+            ) == sample.expected_root_cause
+            note = f"expected={sample.expected_root_cause}"
+        cases.append(GoldCase(
+            case_id=sample.sample_id,
+            expected=True,
+            actual=actual,
+            category=(
+                "multi_cause" if sample.is_multi_cause else "single_cause"
+            ),
+            note=note,
+        ))
+    return cases
+
+
+def evaluate_e7(seed: int = 20240315) -> EvalSetResult:
+    """跑 E7 归因集并按 PRD 达标线判定。
+
+    PRD 15.1：Agent 级 Top-1 ≥ 80%，残差 ≤ 5% 占比 ≥ 95%。
+    """
+    runner = EvalSetRunner()
+    return runner.evaluate(
+        EvalSetCode.E7_ATTRIBUTION, build_e7_gold_cases(seed)
+    )

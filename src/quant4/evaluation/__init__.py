@@ -14,11 +14,13 @@ from .acceptance import (
     build_e4_gold_cases,
     build_e5_gold_cases,
     build_e6_gold_cases,
+    build_e7_gold_cases,
     evaluate_e2,
     evaluate_e3,
     evaluate_e4,
     evaluate_e5,
     evaluate_e6,
+    evaluate_e7,
     get_spec,
 )
 from .compliance_e6 import (
@@ -32,6 +34,13 @@ from .permission_e4 import (
     PermissionEvalSet,
     build_e4_samples,
     evaluate_e4 as evaluate_e4_permissions,
+)
+from .attribution_e7 import (
+    AttributionEvalSet,
+    AttributionSample,
+    E7AttributionEvalSet,
+    build_e7_samples,
+    evaluate_e7 as evaluate_e7_attribution,
 )
 from .hallucination_e5 import (
     E5HallucinationEvalSet,
@@ -125,5 +134,10 @@ __all__ = [
     "HallucinationEvalSet",
     "HallucinationSample",
     "build_e5_samples",
+    # E7 归因集（PRD 15.1 · 50 条 · Top-1 ≥ 80%）
+    "AttributionEvalSet",
+    "AttributionSample",
+    "E7AttributionEvalSet",
+    "build_e7_samples",
     "get_spec",
 ]
