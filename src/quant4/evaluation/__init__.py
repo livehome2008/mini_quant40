@@ -9,8 +9,10 @@ from .acceptance import (
     EvalSetRunner,
     EvalSetSpec,
     GoldCase,
+    build_e2_gold_cases,
     build_e3_gold_cases,
     build_e6_gold_cases,
+    evaluate_e2,
     evaluate_e3,
     evaluate_e6,
     get_spec,
@@ -20,6 +22,13 @@ from .compliance_e6 import (
     ComplianceSample,
     E6ComplianceEvalSet,
     build_e6_samples,
+)
+from .repro_e2 import (
+    E2ReproEvalSet,
+    ReproEvalSet,
+    ReproSample,
+    build_e2_samples,
+    evaluate_e2 as evaluate_e2_repro,
 )
 from .overfit_e3 import (
     E3OverfitEvalSet,
@@ -79,5 +88,10 @@ __all__ = [
     "OverfitEvalSet",
     "OverfitSample",
     "build_e3_samples",
+    # E2 复现集（PRD 15.1 · 60 条 · L2 一致率 100%）
+    "E2ReproEvalSet",
+    "ReproEvalSet",
+    "ReproSample",
+    "build_e2_samples",
     "get_spec",
 ]

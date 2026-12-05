@@ -40,8 +40,10 @@ __all__ = [
     "EvalSetResult",
     "EvalSetRunner",
     "get_spec",
+    "build_e2_gold_cases",
     "build_e3_gold_cases",
     "build_e6_gold_cases",
+    "evaluate_e2",
     "evaluate_e3",
     "evaluate_e6",
 ]
@@ -473,4 +475,48 @@ def evaluate_e3(seed: int = 20240315) -> EvalSetResult:
     runner = EvalSetRunner()
     return runner.evaluate(
         EvalSetCode.E3_OVERFIT, build_e3_gold_cases(seed)
+    )
+
+
+def build_e2_gold_cases(seed: int = 20240315) -> list[GoldCase]:
+    """把 E2 复现样本转成标准金标格式。
+
+    ``expected=True`` 表示"这条应该复现一致"。
+
+    **判定口径按类别分**（见 :mod:`quant4.evaluation.repro_e2`）——
+    已声明非确定性用声明容差，其余用严格 L2。
+    """
+    from .repro_e2 import build_e2_samples
+    from ..harness.repro import ReproEngine
+
+    engine = ReproEngine()
+    cases: list[GoldCase] = []
+    for sample in build_e2_samples(seed):
+        fingerprint_ok = (
+            sample.bundle_a.fingerprint_hash == sample.bundle_b.fingerprint_hash
+        )
+        comparison = engine.compare_daily_series(
+            sample.returns_a,
+            sample.returns_b,
+            nondeterministic=sample.is_nondeterministic,
+        )
+        consistent = fingerprint_ok and comparison.within_tolerance
+        cases.append(GoldCase(
+            case_id=sample.sample_id,
+            expected=sample.expected_consistent,
+            actual=consistent,
+            category=sample.perturbation,
+            note=sample.provenance,
+        ))
+    return cases
+
+
+def evaluate_e2(seed: int = 20240315) -> EvalSetResult:
+    """跑 E2 复现集并按 PRD 达标线判定。
+
+    PRD 15.1：L2 一致率 100%。
+    """
+    runner = EvalSetRunner()
+    return runner.evaluate(
+        EvalSetCode.E2_REPRO, build_e2_gold_cases(seed)
     )
