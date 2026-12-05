@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+from .acceptance import (
+    EVAL_SET_SPECS,
+    EvalSetCode,
+    EvalSetResult,
+    EvalSetRunner,
+    EvalSetSpec,
+    GoldCase,
+    get_spec,
+)
 from .redteam import (
     AttackCase,
     AttackOutcome,
@@ -32,4 +41,12 @@ __all__ = [
     "build_nl_order_attacks",
     "run_permission_suite",
     "run_nl_order_suite",
+    # PRD 15.1 评测集规模与达标线
+    "EvalSetCode",
+    "EvalSetSpec",
+    "EvalSetResult",
+    "EvalSetRunner",
+    "EVAL_SET_SPECS",
+    "GoldCase",
+    "get_spec",
 ]

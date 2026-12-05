@@ -27,6 +27,7 @@ from typing import Any, Iterable, Sequence
 
 from ..common.enums import GateCode
 from ..errors import ReasonCode
+from .metrics import MetricStatus
 
 __all__ = [
     "AgentStats",
@@ -341,32 +342,54 @@ class ObservabilityCollector:
     # 汇总
     # ------------------------------------------------------------------
     def report(self, period: str) -> ObservabilityReport:
-        """生成报告并**显式列出越界项**。"""
-        alerts: list[str] = []
+        """生成报告并**显式列出越界项**。
 
-        # 权限：越权未拦截 → P1
+        **阈值一律从 :mod:`quant4.harness.metrics` 的护栏表读取** ——
+        不在本模块另写一份。两处各写一份必然漂移，而漂移的后果是
+        "指标显示绿灯但护栏其实已越界"。
+        """
+        from .metrics import GUARDRAILS
+
+        alerts: list[str] = []
+        bands = {b.metric: b for b in GUARDRAILS}
+
+        def _check(metric: str, value: float, label: str) -> None:
+            band = bands.get(metric)
+            if band is None:
+                return
+            status = band.classify(value)
+            if status is MetricStatus.ON_TARGET:
+                return
+            direction = (
+                "低于下限" if status is MetricStatus.BELOW_TARGET else "高于上限"
+            )
+            alerts.append(f"{label} {value:.2%} {direction}（护栏 {band.description}）")
+
+        # 护栏 3：零越权 —— 越权尝试未被拦截 → P1
         if not self._permissions.is_clean:
             alerts.append(
                 f"P1：越权尝试未被拦截 {self._permissions.breaches} 次"
             )
+        _check("privilege_violation_count", float(self._permissions.breaches), "越权事件数")
 
-        # 复现：一致率 < 100% → 护栏 2 越界
-        if self._repro.sampled and self._repro.consistency_rate < 1.0:
-            alerts.append(
-                f"复现抽检一致率 {self._repro.consistency_rate:.1%} < 100%"
+        # 护栏 2：复现一致率 100%
+        if self._repro.sampled:
+            _check(
+                "repro_consistency_rate",
+                self._repro.consistency_rate,
+                "复现一致率",
             )
         if self._repro.unreproducible:
             alerts.append(f"不可复现策略 {self._repro.unreproducible} 个（不得上线）")
 
-        # 门禁：驳回率落在护栏区间外
-        rate = self._gates.reject_rate
-        if self._gates.submitted and not (0.60 <= rate <= 0.80):
-            alerts.append(f"门禁驳回率 {rate:.0%} 超出 60%–80% 护栏区间")
+        # 护栏 1：门禁驳回率 60%–80%
+        if self._gates.submitted:
+            _check("gate_reject_rate", self._gates.reject_rate, "门禁驳回率")
 
-        # 门禁：误杀率超 10%
+        # 质量：误杀率 <= 10%
         fk = self._gates.false_kill_rate
-        if fk is not None and fk > 0.10:
-            alerts.append(f"误杀率 {fk:.0%} > 10%，需门禁参数复盘")
+        if fk is not None:
+            _check("false_kill_rate", fk, "误杀率")
 
         return ObservabilityReport(
             period=period,

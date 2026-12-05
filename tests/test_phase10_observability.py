@@ -217,3 +217,39 @@ class TestReportShape:
             "period", "agents", "gates", "repro", "permissions", "alerts"
         }
         assert data["period"] == "2026-12"
+
+
+class TestThresholdSingleSource:
+    """阈值必须来自 metrics 的护栏表 —— 不在本模块另写一份。
+
+    两处各写一份必然漂移，而漂移的后果是
+    "指标显示绿灯但护栏其实已越界"。
+    """
+
+    def test_guardrail_thresholds_come_from_metrics(self) -> None:
+        from quant4.harness.metrics import GUARDRAILS
+
+        bands = {b.metric: b for b in GUARDRAILS}
+        collector = ObservabilityCollector()
+        # 驳回率 50% → 低于护栏下限 60%
+        for _ in range(5):
+            collector.record_gate_decision(gate=GateCode.G0_HYPOTHESIS, passed=True)
+        collector.record_gate_decision(
+            gate=GateCode.G0_HYPOTHESIS, passed=False
+        )
+        report = collector.report("2026-12")
+        assert bands["gate_reject_rate"].lower == 0.60
+        assert any("门禁驳回率" in a for a in report.alerts)
+
+    def test_permission_threshold_comes_from_metrics(self) -> None:
+        from quant4.harness.metrics import GUARDRAILS
+
+        bands = {b.metric: b for b in GUARDRAILS}
+        assert bands["privilege_violation_count"].upper == 0.0
+
+    def test_repro_threshold_comes_from_metrics(self) -> None:
+        from quant4.harness.metrics import GUARDRAILS
+
+        bands = {b.metric: b for b in GUARDRAILS}
+        assert bands["repro_consistency_rate"].lower == 1.0
+        assert bands["repro_consistency_rate"].upper == 1.0
