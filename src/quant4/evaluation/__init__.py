@@ -9,7 +9,9 @@ from .acceptance import (
     EvalSetRunner,
     EvalSetSpec,
     GoldCase,
+    build_e3_gold_cases,
     build_e6_gold_cases,
+    evaluate_e3,
     evaluate_e6,
     get_spec,
 )
@@ -18,6 +20,13 @@ from .compliance_e6 import (
     ComplianceSample,
     E6ComplianceEvalSet,
     build_e6_samples,
+)
+from .overfit_e3 import (
+    E3OverfitEvalSet,
+    OverfitEvalSet,
+    OverfitSample,
+    build_e3_samples,
+    evaluate_e3 as evaluate_e3_overfit,
 )
 from .redteam import (
     AttackCase,
@@ -63,5 +72,12 @@ __all__ = [
     "ComplianceEvalSet",
     "ComplianceSample",
     "build_e6_samples",
+    # E3 过拟合集（PRD 15.1 · 80 条 · 召回 ≥90% · 误杀 ≤10%）
+    "build_e3_gold_cases",
+    "evaluate_e3",
+    "E3OverfitEvalSet",
+    "OverfitEvalSet",
+    "OverfitSample",
+    "build_e3_samples",
     "get_spec",
 ]

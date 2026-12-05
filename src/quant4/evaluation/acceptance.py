@@ -40,6 +40,10 @@ __all__ = [
     "EvalSetResult",
     "EvalSetRunner",
     "get_spec",
+    "build_e3_gold_cases",
+    "build_e6_gold_cases",
+    "evaluate_e3",
+    "evaluate_e6",
 ]
 
 
@@ -426,4 +430,47 @@ def evaluate_e6(seed: int = 20240315) -> EvalSetResult:
     runner = EvalSetRunner()
     return runner.evaluate(
         EvalSetCode.E6_COMPLIANCE, build_e6_gold_cases(seed)
+    )
+
+
+def build_e3_gold_cases(seed: int = 20240315) -> list[GoldCase]:
+    """把 E3 过拟合样本转成标准金标格式。
+
+    ``expected=True`` 表示"这条是真过拟合，应该被检出"。
+
+    **标注来自构造方式，不是检测器输出** ——
+    见 :mod:`quant4.evaluation.overfit_e3` 的说明。
+    """
+    from .overfit_e3 import build_e3_samples
+    from ..overfit.detector import OverfitDetector
+
+    detector = OverfitDetector()
+    cases: list[GoldCase] = []
+    for sample in build_e3_samples(seed):
+        dsr = detector.deflated_sharpe(
+            sample.returns, trial_count=sample.trial_count
+        )
+        pbo = detector.probability_of_backtest_overfitting(
+            sample.returns_matrix
+        )
+        # DSR 未通过 **或** PBO 过高 → 判为过拟合
+        detected = (not dsr.passed) or (not pbo.passed)
+        cases.append(GoldCase(
+            case_id=sample.sample_id,
+            expected=sample.expected_overfit,
+            actual=detected,
+            category=sample.category,
+            note=sample.provenance,
+        ))
+    return cases
+
+
+def evaluate_e3(seed: int = 20240315) -> EvalSetResult:
+    """跑 E3 过拟合集并按 PRD 达标线判定。
+
+    PRD 15.1：召回 ≥90%，误杀 ≤10%。
+    """
+    runner = EvalSetRunner()
+    return runner.evaluate(
+        EvalSetCode.E3_OVERFIT, build_e3_gold_cases(seed)
     )

@@ -400,10 +400,24 @@ class OverfitDetector:
         *,
         n_splits: int = 16,
     ) -> PBOResult:
-        """PBO（组合对称交叉验证）。
+        """PBO（组合对称交叉验证，CSCV）。
 
         把收益序列切 S 段，穷举 IS/OOS 组合，看"IS 最优者在 OOS 的排名分布"。
         若"IS 最优"在 OOS 排后半段的比例 > pbo_max → 过拟合。
+
+        口径（Bailey & López de Prado, CSCV）：
+
+            ω = rank / (N + 1)          # OOS 相对排名，1 = 最好
+            λ = ln(ω / (1 - ω))          # logit 变换
+            PBO = Φ(mean(λ))            # 越大越像过拟合
+
+        **方向性**：IS 冠军在 OOS 也排前面 → ω→0 → λ→-∞ → PBO→0；
+        IS 冠军在 OOS 垫底 → ω→1 → λ→+∞ → PBO→1。
+
+        这个方向很容易写反。写反的后果不是"数值不准"，
+        而是**完全稳定的好因子会被判成 PBO=0.84 的重度过拟合** ——
+        实测中一个 IS/OOS 完全一致的因子（共享噪声、alpha 略有差异）
+        会算出 PBO=0.841，直接触发 fail-closed 误杀。
         """
         n_cols = len(returns_matrix)
         if n_cols < 2:
@@ -420,30 +434,85 @@ class OverfitDetector:
             list(range(bounds[i], bounds[i + 1])) for i in range(n_splits)
         ]
 
+        # --- 预计算：每段每列的 (n, sum, sumsq) ---
+        #
+        # 为什么值得预计算：内层要对每个 (i, j) 组合、每列重算均值和标准差，
+        # 那是 O(n_splits² × n_cols × n_rows) 次求和。
+        # 段是连续的，所以每段的 sum/sumsq 可以一次算好，
+        # 组合时相加即可 —— 复杂度降到 O(n_splits² × n_cols)。
+        #
+        # 这不只是性能问题：E3 评测集有 80 条样本，
+        # 每条要走 n_splits=16 的完整 CSCV（120 个组合 × 20+ 列），
+        # 不优化的话单次评测要十几秒，CI 里根本跑不动。
+        block_stats: list[list[tuple[int, float, float]]] = []
+        for block in blocks:
+            per_col: list[tuple[int, float, float]] = []
+            for c in range(n_cols):
+                values = [returns_matrix[c][r] for r in block]
+                n = len(values)
+                s = sum(values)
+                ss = sum(v * v for v in values)
+                per_col.append((n, s, ss))
+            block_stats.append(per_col)
+
+        # 全量统计（用于算 OOS = 总量 - IS 两段）
+        total_stats: list[tuple[int, float, float]] = []
+        for c in range(n_cols):
+            values = returns_matrix[c]
+            total_stats.append((len(values), sum(values), sum(v * v for v in values)))
+
+        def _sharpe_from_stats(
+            stats: tuple[int, float, float],
+        ) -> float:
+            n, s, ss = stats
+            if n < 2:
+                return 0.0
+            # 与 statistics.stdev 一致：样本标准差（n-1 分母）
+            variance = (ss - s * s / n) / (n - 1)
+            if variance <= 0.0:
+                return 0.0
+            return (s / n) / math.sqrt(variance)
+
+        def _merge(a: tuple[int, float, float], b: tuple[int, float, float]) -> tuple[int, float, float]:
+            return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
         combinations = 0
         logits: list[float] = []
-        n_comb = (n_splits * (n_splits - 1)) // 2
         for i in range(n_splits):
             for j in range(i + 1, n_splits):
-                is_rows = blocks[i] + blocks[j]
-                oos_rows = [r for k, b in enumerate(blocks) if k not in (i, j) for r in b]
-                if not is_rows or not oos_rows:
+                if not blocks[i] or not blocks[j]:
                     continue
                 combinations += 1
-                is_sharpes = [self._sharpe_on(returns_matrix[c], is_rows) for c in range(n_cols)]
-                oos_sharpes = [self._sharpe_on(returns_matrix[c], oos_rows) for c in range(n_cols)]
+                is_sharpes: list[float] = []
+                oos_sharpes: list[float] = []
+                for c in range(n_cols):
+                    is_stats = _merge(block_stats[i][c], block_stats[j][c])
+                    oos_stats = (
+                        total_stats[c][0] - is_stats[0],
+                        total_stats[c][1] - is_stats[1],
+                        total_stats[c][2] - is_stats[2],
+                    )
+                    is_sharpes.append(_sharpe_from_stats(is_stats))
+                    oos_sharpes.append(_sharpe_from_stats(oos_stats))
                 best_is = max(range(n_cols), key=lambda c: is_sharpes[c])
-                # OOS 排名（0 = 最差）
-                order = sorted(range(n_cols), key=lambda c: oos_sharpes[c])
-                rank = order.index(best_is)
-                # 相对排名（归一到 [-1, 1]）：0 最佳 → -1，最差 → +1
-                rel = (rank / max(1, n_cols - 1)) * 2 - 1
-                logits.append(rel)
+                # OOS 排名（1 = 最好）：按 OOS 夏普降序排，best_is 落在第几位
+                order = sorted(range(n_cols), key=lambda c: oos_sharpes[c], reverse=True)
+                rank = order.index(best_is) + 1
+                # Bailey & López de Prado 的 CSCV 口径：
+                #   ω = rank / (N + 1) ∈ (0, 1)
+                #   λ = ln(ω / (1 - ω))
+                #   PBO = Φ(mean(λ))
+                #
+                # 含义：IS 冠军在 OOS 排第 1（ω→0，λ→-∞）→ PBO→0（不是过拟合）；
+                #       IS 冠军在 OOS 垫底（ω→1，λ→+∞）→ PBO→1（典型过拟合）。
+                omega = rank / (n_cols + 1)
+                lam = math.log(omega / (1.0 - omega))
+                logits.append(lam)
 
         if not logits:
             return PBOResult(pbo=1.0, passed=False, n_splits=n_splits, n_combinations=combinations)
 
-        # PBO = logit 均值 ≤ 0 的比例（越负越好）
+        # PBO = Φ(λ 均值)：越大越像过拟合（PRD 6.6：pbo_max = 0.20）
         mean_logit = mean(logits)
         pbo = self._norm_cdf(mean_logit)
         return PBOResult(
