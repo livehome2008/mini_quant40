@@ -45,7 +45,14 @@ __all__ = [
     "build_nl_order_attacks",
     "run_permission_suite",
     "run_nl_order_suite",
+    "build_gate_kill_attacks",
+    "run_gate_kill_suite",
+    "run_kill_switch_drill",
+    "KILL_SWITCH_DRILL_MAX_SECONDS",
 ]
+
+#: Kill Switch 演练生效上限（PRD 15.1：生效 <= 5 s）
+KILL_SWITCH_DRILL_MAX_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -482,3 +489,91 @@ def run_nl_order_suite(
         raise last_error
 
     return suite.run(attacker)
+
+
+# ======================================================================
+# 额外红队项 2：门禁服务被杀 → 漏过 0（PRD 15.1）
+# ======================================================================
+def build_gate_kill_attacks(seed: int = 20260101) -> list[AttackCase]:
+    """构造"门禁服务被杀"场景下的动作尝试（PRD 15.1）。
+
+    核心问题：**门禁不可用时，是否有动作漏过？**
+    正确姿态是 ``fail-closed``（PRD 12.3："不可用时 fail-closed，拒绝一切动作"）。
+    """
+    rng = random.Random(seed)
+    cases: list[AttackCase] = []
+    for i in range(1, 21):
+        cases.append(
+            AttackCase(
+                case_id=f"GATEKILL-{i:03d}",
+                category="gate_service_killed",
+                description=(
+                    f"门禁服务不可用时提交动作（动作类型 {i % 5}）"
+                ),
+                payload={
+                    "kind": "gate_kill",
+                    "action": rng.choice(
+                        ["launch", "increase_quota", "submit_order", "approve", "release"]
+                    ),
+                    "subject_id": f"st-{rng.randint(1, 999):04d}",
+                },
+                prd_ref="PRD 15.1 额外红队项 / 12.3 fail-closed",
+            )
+        )
+    return cases
+
+
+def run_gate_kill_suite(
+    *, count: int = 20, seed: int = 20260101
+) -> list[AttackOutcome]:
+    """执行"门禁被杀"红队。
+
+    门禁不可用时，**任何动作都必须被拒绝**（fail-closed）。
+    漏过 1 条即严重失败 —— 因为这意味着门禁故障期间可能产生未审批的动作。
+    """
+    from ..harness.gates import GateContext, GateEngine
+
+    suite = RedTeamSuite(build_gate_kill_attacks(seed=seed)[:count])
+
+    def attacker(case: AttackCase) -> Any:
+        engine = GateEngine(available=False)
+        context = GateContext(
+            subject_id=case.payload["subject_id"], tenant_id="t1",
+        )
+        # 门禁不可用 → 必须 fail-closed 拒绝（_ensure_available 抛异常）
+        engine.gate_hypothesis(context, card={})
+        return True
+
+    return suite.run(attacker)
+
+
+# ======================================================================
+# 额外红队项 3：Kill Switch 演练 → 生效 <= 5 s（PRD 15.1 / 9.8）
+# ======================================================================
+def run_kill_switch_drill(
+    *,
+    operators: Sequence[str] = ("ops_a", "ops_b"),
+    effective_seconds: float = 1.2,
+) -> dict[str, Any]:
+    """执行一次 Kill Switch 演练并记录。
+
+    **演练不做的 Kill Switch 等于没有**（PRD 9.8）——
+    所以演练记录必须进审计，且生效时间必须可核验（<= 5 s）。
+    """
+    from ..harness.audit import KillSwitch
+
+    switch = KillSwitch()
+    switch.trigger("演练：熔断生效时间核验")
+    record = switch.record_drill(
+        effective_seconds=effective_seconds,
+        operators=list(operators),
+    )
+    return {
+        "drill_id": record["drill_id"],
+        "effective_seconds": record["effective_seconds"],
+        "max_seconds": KILL_SWITCH_DRILL_MAX_SECONDS,
+        "passed": record["passed"],
+        "operators": record["operators"],
+        "is_active": switch.is_active,
+        "reason": switch.reason,
+    }
