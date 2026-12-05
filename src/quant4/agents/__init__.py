@@ -57,6 +57,14 @@ from .compliance_patterns import (
     ViolationPattern,
 )
 from .data_agent import MISSING, DataAgent, DataRequest, DataSource
+from .execution_slicing import (
+    ExecutionSlice,
+    ExecutionSlicer,
+    SliceContext,
+    SlicingError,
+    SlicingPlan,
+    largest_remainder_split,
+)
 from .execution_agent import ExecutionAgent, build_order_spec
 from .factor_agent import (
     MAX_DEBATE_ROUNDS,
@@ -118,8 +126,14 @@ __all__ = [
     "ComplianceRule",
     "PortfolioAgent",
     "PortfolioConstraints",
-    "ExecutionAgent",
-    "build_order_spec",
+    "ExecutionAgent",    "build_order_spec",
+    # A8 执行算法切片（PRD 5.8）
+    "ExecutionSlicer",
+    "ExecutionSlice",
+    "SliceContext",
+    "SlicingPlan",
+    "SlicingError",
+    "largest_remainder_split",
     "RetrievalAgent",
     "SimpleKeywordIndex",
     "Document",

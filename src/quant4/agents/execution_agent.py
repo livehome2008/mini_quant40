@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Any, Sequence
 
 from ..common.enums import Domain
 from ..domain.base import Artifact
@@ -22,6 +22,11 @@ from ..errors import ReasonCode, ValidationError
 from ..harness.order_firewall import AlgoType, OrderSpec, PriceType, Side, Urgency
 from .artifacts import ExecutionReport, Fill
 from .base import BaseAgent, Task, TraceSpan
+from .execution_slicing import (
+    ExecutionSlicer,
+    SliceContext,
+    SlicingPlan,
+)
 
 __all__ = ["ExecutionAgent", "build_order_spec"]
 
@@ -60,8 +65,48 @@ class ExecutionAgent(BaseAgent):
 
     agent_id = "agent:A8"
 
-    def __init__(self, *, budget_limit: int = 500) -> None:
+    def __init__(
+        self,
+        *,
+        budget_limit: int = 500,
+        slicer: ExecutionSlicer | None = None,
+    ) -> None:
         super().__init__(budget_limit=budget_limit)
+        self._slicer = slicer or ExecutionSlicer()
+
+    # ------------------------------------------------------------------
+    @property
+    def slicer(self) -> ExecutionSlicer:
+        return self._slicer
+
+    # ------------------------------------------------------------------
+    def slice_order(
+        self,
+        order: OrderSpec,
+        context: SliceContext | None = None,
+    ) -> SlicingPlan:
+        """按算法把订单切成子单（PRD 5.8 拆单执行）。
+
+        **A8 的权限边界**：只按算法切片，
+        不改数量、不改价格、不生成意图、不选标的。
+        """
+        return self._slicer.slice(order, context)
+
+    # ------------------------------------------------------------------
+    def child_orders(
+        self,
+        order: OrderSpec,
+        context: SliceContext | None = None,
+    ) -> list[OrderSpec]:
+        """切片并转成**独立子订单**。
+
+        每个子单都要**独立走订单防火墙四关** ——
+        父订单的授权是单次用后即焚的，不能覆盖子单。
+        """
+        plan = self.slice_order(order, context)
+        children = self._slicer.to_child_orders(order, plan)
+        self._slicer.validate_child_orders(order, children)
+        return children
 
     # ------------------------------------------------------------------
     def build_execution_report(
@@ -107,6 +152,15 @@ class ExecutionAgent(BaseAgent):
     # ------------------------------------------------------------------
     def _run(self, task: Task, spans: list[TraceSpan]) -> Artifact:
         payload = task.payload
+        # --- 拆单（PRD 5.8）---
+        # 订单已授权且给了算法上下文 → 先切片
+        slice_plan: SlicingPlan | None = None
+        order_payload = payload.get("order")
+        if order_payload:
+            order = OrderSpec(**order_payload)
+            ctx = SliceContext(**payload.get("slice_context", {}))
+            slice_plan = self.slice_order(order, ctx)
+
         report = self.build_execution_report(
             tenant_id=task.tenant_id,
             order_ids=payload.get("order_ids", []),
@@ -115,5 +169,13 @@ class ExecutionAgent(BaseAgent):
             slippage_decomposition=payload.get("slippage_decomposition", {}),
             unfilled_reasons=payload.get("unfilled_reasons", {}),
         )
-        self._record_span(spans, self._span("execution", orders=len(report.order_ids), ok=True))
+        self._record_span(
+            spans,
+            self._span(
+                "execution",
+                orders=len(report.order_ids),
+                slices=slice_plan.slice_count if slice_plan else 0,
+                ok=True,
+            ),
+        )
         return report
