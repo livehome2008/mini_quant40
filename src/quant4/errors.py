@@ -48,6 +48,11 @@ class ReasonCode(str, Enum):
     INSUFFICIENT_CAPACITY = "insufficient_capacity"
     CROSS_POOL_ACQUIRE_REJECTED = "cross_pool_acquire_rejected"
 
+    # --- 可用性 / 容灾 ---
+    LEDGER_REPLICA_UNAVAILABLE = "ledger_replica_unavailable"
+    RECOVERY_DRILL_FAILED = "recovery_drill_failed"
+    SLA_VIOLATION = "sla_violation"
+
     # --- 数据 ---
     PIT_VIOLATION = "pit_violation"
     LOOKAHEAD_VIOLATION = "lookahead_violation"

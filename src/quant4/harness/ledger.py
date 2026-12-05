@@ -125,13 +125,20 @@ class EvidenceLedger:
         decision: Decision = Decision.INFO,
         reason_code: str | None = None,
         metadata: dict | None = None,
+        event_id: str | None = None,
+        timestamp: str | None = None,
     ) -> LedgerEntry:
-        """追加一条记录并返回。"""
+        """追加一条记录并返回。
+
+        ``event_id`` / ``timestamp`` 可显式传入 —— 这是**同步复制**的必需品：
+        副本必须与主副本逐字节一致（包括这两个字段），
+        否则两边算出的 ``entry_hash`` 不同，RPO=0 的校验就失去意义。
+        """
         if not actor:
             raise ValidationError("actor 不能为空", reason_code="invalid_argument")
         prev_hash = self._entries[-1].entry_hash if self._entries else GENESIS_HASH
-        event_id = new_id("evt")
-        timestamp = utc_now().isoformat()
+        event_id = event_id or new_id("evt")
+        timestamp = timestamp or utc_now().isoformat()
         body = {
             "event_id": event_id,
             "event_type": event_type.value,

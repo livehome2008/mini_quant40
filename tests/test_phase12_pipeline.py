@@ -16,6 +16,7 @@ from quant4.harness.gates import GateContext, GateEngine
 from quant4.harness.pipeline import (
     ChangeEvidence,
     GatePipeline,
+    HoldoutEvidence,
     LaunchEvidence,
     ReproEvidence,
 )
@@ -43,6 +44,14 @@ def _full_repro() -> ReproEvidence:
         levels_verified=frozenset({ReproLevel.L1_RESULT, ReproLevel.L2_DAILY}),
         max_abs_diff_by_level={ReproLevel.L2_DAILY.value: 1e-12},
         independent_rerun_done=True,
+    )
+
+
+def _full_holdout() -> HoldoutEvidence:
+    """已开盒且通过的盲测取证材料。"""
+    return HoldoutEvidence(
+        opened=True, passed=True, oos_is_ratio=0.8,
+        boxes_used=1, annual_limit=3,
     )
 
 
@@ -127,7 +136,7 @@ class TestLaunchEvidence:
             ctx, evidence=_full_launch_evidence(),
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_full_repro(),
+            rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(),
         )
         assert decision.verdict is Verdict.PASS, decision.gaps
 
@@ -145,7 +154,7 @@ class TestLaunchEvidence:
             ctx, evidence=_full_launch_evidence(),
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=repro,
+            rollback_plan="rb", repro=repro, holdout=_full_holdout(),
         )
         assert decision.verdict is Verdict.BLOCKED
         assert any("L2" in g for g in decision.gaps)
@@ -163,7 +172,7 @@ class TestLaunchEvidence:
             ctx, evidence=_full_launch_evidence(),
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=repro,
+            rollback_plan="rb", repro=repro, holdout=_full_holdout(),
         )
         assert decision.verdict is Verdict.BLOCKED
 
@@ -180,9 +189,10 @@ class TestLaunchEvidence:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_full_repro(),
+            holdout=HoldoutEvidence(opened=True, passed=False, oos_is_ratio=0.3),
         )
         assert decision.verdict is Verdict.BLOCKED
-        assert any("盲测" in g for g in decision.gaps)
+        assert any("OOS/IS" in g for g in decision.gaps)
 
     def test_frozen_strategy_blocks(
         self, pipeline: GatePipeline, ctx: GateContext
@@ -196,7 +206,7 @@ class TestLaunchEvidence:
             ctx, evidence=evidence,
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_full_repro(),
+            rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(),
         )
         assert decision.verdict is Verdict.BLOCKED
         assert any("冻结" in g for g in decision.gaps)
@@ -212,7 +222,7 @@ class TestLaunchEvidence:
             ctx, evidence=evidence,
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_full_repro(),
+            rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(),
         )
         assert decision.verdict is Verdict.BLOCKED
 
@@ -225,7 +235,7 @@ class TestLaunchEvidence:
             ctx, evidence=_full_launch_evidence(),
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_full_repro(),
+            rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(),
         )
         assert decision.verdict is Verdict.BLOCKED
         assert any("未登记" in g for g in decision.gaps)
@@ -243,7 +253,7 @@ class TestLaunchEvidence:
             ctx, evidence=evidence,
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_full_repro(),
+            rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(),
         )
         assert decision.verdict is Verdict.REJECT
         assert any("双人" in g for g in decision.gaps)
@@ -263,7 +273,7 @@ class TestLaunchEvidence:
             ctx, evidence=evidence,
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_full_repro(),
+            rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(),
         )
         assert decision.verdict is Verdict.REJECT
         assert any("合规官" in g for g in decision.gaps)
@@ -279,7 +289,7 @@ class TestLaunchEvidence:
             ctx, evidence=evidence,
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_full_repro(),
+            rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(),
         )
         assert decision.verdict is Verdict.REJECT
         assert any("自审" in g for g in decision.gaps)
@@ -294,7 +304,7 @@ class TestLaunchEvidence:
             ctx, evidence=_full_launch_evidence(),
             quota_matches_capacity=True, portfolio_correlation=0.95,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_full_repro(),
+            rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(),
         )
         assert decision.verdict is Verdict.REJECT
         assert any("相关性" in g for g in decision.gaps)
@@ -308,7 +318,7 @@ class TestLaunchEvidence:
             ctx, evidence=_full_launch_evidence(),
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan=None, repro=_full_repro(),
+            rollback_plan=None, repro=_full_repro(), holdout=_full_holdout(),
         )
         assert decision.verdict is Verdict.REJECT
         assert any("回滚" in g for g in decision.gaps)
@@ -537,7 +547,7 @@ class TestDecisionBookkeeping:
             ctx, evidence=_full_launch_evidence(),
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_full_repro(),
+            rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(),
         )
         assert decision.metrics_snapshot["release_approved"] is True
         assert decision.metrics_snapshot["holdout_passed"] is True

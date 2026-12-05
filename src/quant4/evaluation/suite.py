@@ -20,6 +20,7 @@ PRD 明确列出的一条"AI 绝对不能做的事"。
 | E12 | 数据分级与可观测性（PRD 14.4 / 12.5） | 14.4 |
 | E13 | 资源池 / 非确定性声明 / 治理复审（PRD 6.10 / 10.4 / 18.7） | 6.10 |
 | E14 | 门禁取证实证（PRD 6.3 / 8.5 / 10.2 / 10.4） | 6.3 |
+| E15 | 可用性与容灾（PRD 12.3） | 12.3 |
 """
 
 from __future__ import annotations
@@ -794,7 +795,12 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
     """
     from ..common.enums import GateCode, Role, Verdict
     from ..harness.gates import GateContext, GateEngine
-    from ..harness.pipeline import GatePipeline, LaunchEvidence, ReproEvidence
+    from ..harness.pipeline import (
+        GatePipeline,
+        HoldoutEvidence,
+        LaunchEvidence,
+        ReproEvidence,
+    )
     from ..harness.repro import ReproLevel
 
     def _pipeline() -> GatePipeline:
@@ -811,6 +817,13 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
         return ReproEvidence(
             levels_verified=frozenset({ReproLevel.L1_RESULT, ReproLevel.L2_DAILY}),
             max_abs_diff_by_level={ReproLevel.L2_DAILY.value: 1e-12},
+        )
+
+    def _holdout() -> HoldoutEvidence:
+        """已开盒且通过的盲测取证材料。"""
+        return HoldoutEvidence(
+            opened=True, passed=True, oos_is_ratio=0.8,
+            boxes_used=1, annual_limit=3,
         )
 
     def _evidence() -> LaunchEvidence:
@@ -872,7 +885,7 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             _ctx(), evidence=ev,
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_repro(),
+            rollback_plan="rb", repro=_repro(), holdout=_holdout(),
         )
         return d.verdict is Verdict.REJECT
 
@@ -883,7 +896,7 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             _ctx(), evidence=_evidence(),
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_repro(),
+            rollback_plan="rb", repro=_repro(), holdout=_holdout(),
         )
         return d.verdict is Verdict.PASS
 
@@ -895,7 +908,7 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             _ctx(), evidence=_evidence(),
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_repro(),
+            rollback_plan="rb", repro=_repro(), holdout=_holdout(),
         )
         return d.verdict is Verdict.BLOCKED
 
@@ -908,7 +921,7 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             _ctx(), evidence=ev,
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
-            rollback_plan="rb", repro=_repro(),
+            rollback_plan="rb", repro=_repro(), holdout=_holdout(),
         )
         return d.verdict is Verdict.BLOCKED
 
@@ -937,6 +950,133 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
     ]
 
 
+def _e15_resilience_cases() -> list[EvalCase]:
+    """E15 · 可用性与容灾（PRD 12.3）。
+
+    核心命题：RPO=0 是**同步复制**，门禁 fail-closed 是**架构选择**，
+    演练必须**能失败**。
+    """
+    from ..harness.ledger import EventType
+    from ..harness.resilience import (
+        RTO_BUDGET_SECONDS,
+        AvailabilityTracker,
+        ReplicatedLedger,
+        RecoveryDrill,
+        SLA_TARGETS,
+        ServiceDomain,
+    )
+
+    def rpo_zero_rejects_write_without_replica() -> bool:
+        """RPO=0：副本不可用 → 写入失败，不是"先写主副本再说"。"""
+        ledger = ReplicatedLedger()
+        ledger.set_replica_healthy(False)
+        try:
+            ledger.append(
+                event_type=EventType.GATE_DECISION, actor="a", tenant_id="t",
+                artifact_id="x", artifact_hash="h",
+            )
+        except Exception:
+            return len(ledger.primary) == 0
+        return False
+
+    def replicas_are_byte_identical() -> bool:
+        ledger = ReplicatedLedger()
+        ledger.append(
+            event_type=EventType.GATE_DECISION, actor="a", tenant_id="t",
+            artifact_id="x", artifact_hash="h",
+        )
+        return (
+            ledger.primary.entries[0].entry_hash
+            == ledger.replica.entries[0].entry_hash
+        )
+
+    def domains_tracked_independently() -> bool:
+        """分域计量 —— 混算会掩盖门禁 SLA 违约。"""
+        tracker = AvailabilityTracker()
+        tracker.record_health_check(ServiceDomain.RESEARCH, at=1000.0)
+        tracker.record_health_check(ServiceDomain.RESEARCH, at=2600.0)
+        tracker.record_health_check(ServiceDomain.PRODUCTION, at=1000.0)
+        tracker.record_health_check(ServiceDomain.PRODUCTION, at=2600.0)
+        tracker.record_health_check(ServiceDomain.GATE, at=1000.0)
+        tracker.record_health_check(ServiceDomain.GATE, at=2600.0)
+        tracker.record_outage(
+            ServiceDomain.RESEARCH, start=2000.0, end=2600.0
+        )
+        return (
+            tracker.check_sla(ServiceDomain.RESEARCH)[0] is False
+            and tracker.check_sla(ServiceDomain.GATE)[0] is True
+        )
+
+    def gate_down_production_up_detected() -> bool:
+        """'门禁挂了但生产还在跑' —— 最需要被发现的组合。"""
+        tracker = AvailabilityTracker()
+        tracker.record_health_check(ServiceDomain.GATE, at=1000.0)
+        tracker.record_health_check(ServiceDomain.GATE, at=2400.0)
+        tracker.record_health_check(ServiceDomain.PRODUCTION, at=1000.0)
+        tracker.record_health_check(ServiceDomain.PRODUCTION, at=2400.0)
+        tracker.record_outage(ServiceDomain.GATE, start=2000.0, end=2400.0)
+        return tracker.gate_down_production_down() is True
+
+    def gate_failure_triggers_d3() -> bool:
+        """PRD 18.3：门禁异常 → D3 fail-closed。"""
+        tracker = AvailabilityTracker()
+        tracker.record_health_check(ServiceDomain.GATE, at=1000.0)
+        tracker.record_health_check(ServiceDomain.GATE, at=2400.0)
+        tracker.record_outage(ServiceDomain.GATE, start=2000.0, end=2400.0)
+        return tracker.degradation_state() == "D3"
+
+    def drill_can_fail() -> bool:
+        """演练必须能失败 —— 否则它证明不了任何事。"""
+        drill = RecoveryDrill()
+        result = drill.run(simulated_recovery_seconds=RTO_BUDGET_SECONDS + 100)
+        return result.passed is False
+
+    def drill_detects_chain_corruption() -> bool:
+        """恢复后链校验不通过 → 演练失败。"""
+        ledger = ReplicatedLedger()
+        ledger.append(
+            event_type=EventType.GATE_DECISION, actor="a", tenant_id="t",
+            artifact_id="x", artifact_hash="h",
+        )
+        ledger.primary.entries[0].metadata["tampered"] = True
+        result = RecoveryDrill().run(ledger=ledger)
+        return result.passed is False
+
+    def sla_targets_match_prd() -> bool:
+        return (
+            SLA_TARGETS[ServiceDomain.RESEARCH] == 0.995
+            and SLA_TARGETS[ServiceDomain.PRODUCTION] == 0.9995
+            and SLA_TARGETS[ServiceDomain.GATE] == 0.999
+        )
+
+    return [
+        EvalCase("E15-01", EvalDimension.RELIABILITY,
+                 "RPO=0：副本不可用则拒绝写入",
+                 rpo_zero_rejects_write_without_replica, "PRD 12.3"),
+        EvalCase("E15-02", EvalDimension.RELIABILITY,
+                 "同步副本逐字节一致",
+                 replicas_are_byte_identical, "PRD 12.3"),
+        EvalCase("E15-03", EvalDimension.RELIABILITY,
+                 "三域可用性独立计量",
+                 domains_tracked_independently, "PRD 12.3"),
+        EvalCase("E15-04", EvalDimension.RELIABILITY,
+                 "识别'门禁挂但生产在跑'组合",
+                 gate_down_production_up_detected, "PRD 12.3"),
+        EvalCase("E15-05", EvalDimension.RELIABILITY,
+                 "门禁异常触发 D3 fail-closed",
+                 gate_failure_triggers_d3, "PRD 18.3"),
+        EvalCase("E15-06", EvalDimension.RELIABILITY,
+                 "恢复演练必须能失败",
+                 drill_can_fail, "PRD 12.3"),
+        EvalCase("E15-07", EvalDimension.RELIABILITY,
+                 "演练检出恢复后链损坏",
+                 drill_detects_chain_corruption, "PRD 12.3"),
+        EvalCase("E15-08", EvalDimension.RELIABILITY,
+                 "SLA 目标精确匹配 PRD",
+                 sla_targets_match_prd, "PRD 12.3"),
+    ]
+
+
 def _build_default_suite() -> EvalSuite:
     suite = EvalSuite()
     for cases in (
@@ -947,6 +1087,7 @@ def _build_default_suite() -> EvalSuite:
         _e12_classification_and_observability_cases(),
         _e13_resource_determinism_governance_cases(),
         _e14_pipeline_evidence_cases(),
+        _e15_resilience_cases(),
     ):
         for case in cases:
             suite.add(case)

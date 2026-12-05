@@ -58,6 +58,8 @@ __all__ = [
     "ReproEvidence",
     "LaunchEvidence",
     "ChangeEvidence",
+    "DataEvidence",
+    "HoldoutEvidence",
     "GatePipeline",
     "L2_REPRO_REQUIRED_FOR_LAUNCH",
 ]
@@ -135,6 +137,70 @@ class LaunchEvidence:
 
 
 @dataclass
+class DataEvidence:
+    """G1 数据门取证材料（PRD 6.3 G1 + 6.11 隔离墙）。
+
+    关键点：**跨租户越权与隔离墙命中不是"驳回理由"，是"阻断条件"**。
+    数据来源不可信时，后面所有指标都不可信 —— 所以直接 BLOCKED。
+    """
+
+    #: 隔离墙未闭环事件数（PRD 6.11：必须闭环）
+    open_wall_events: int = 0
+    #: 跨租户越权条目数
+    cross_tenant_rows_dropped: int = 0
+    #: MNPI 入库拦截数
+    mnpi_rejected: int = 0
+    #: 数据分级判定结果（PRD 14.4）
+    classification_level: str = "L1"
+    #: 是否本地处理（L3 必须 local_only）
+    local_only: bool = True
+    #: 数据字典未命中字段
+    unknown_fields: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "open_wall_events": self.open_wall_events,
+            "cross_tenant_rows_dropped": self.cross_tenant_rows_dropped,
+            "mnpi_rejected": self.mnpi_rejected,
+            "classification_level": self.classification_level,
+            "local_only": self.local_only,
+            "unknown_fields": list(self.unknown_fields),
+        }
+
+
+@dataclass
+class HoldoutEvidence:
+    """盲测取证材料（PRD 8.2 L2 策略级 / 8.6 兜底）。
+
+    **盲测是最后一道防线** —— 因为它不依赖制度执行，只依赖物理隔离：
+    研究员看不到盲测集，就无法针对它优化。
+    """
+
+    #: 是否已开盒
+    opened: bool = False
+    #: 开盒裁决是否通过
+    passed: bool = False
+    #: OOS/IS 比值
+    oos_is_ratio: float = 0.0
+    #: 开盒次数（当年）
+    boxes_used: int = 0
+    #: 年度开盒上限
+    annual_limit: int = 3
+    #: 开盒票据 id（用于反查）
+    ticket_id: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "opened": self.opened,
+            "passed": self.passed,
+            "oos_is_ratio": self.oos_is_ratio,
+            "boxes_used": self.boxes_used,
+            "annual_limit": self.annual_limit,
+            "ticket_id": self.ticket_id,
+        }
+
+
+@dataclass
 class ChangeEvidence:
     """变更取证材料（PRD 9.5 参数变更 / PRD 8.5 两段式）。"""
 
@@ -196,6 +262,100 @@ class GatePipeline:
         self.isolation = isolation or TenantIsolation()
         self.appeal_channel = appeal_channel or AppealChannel()
         self._repro_engine = ReproEngine()
+
+    # ==================================================================
+    # G1 · 取证式数据门
+    # ==================================================================
+    def gate_data(
+        self,
+        ctx: GateContext,
+        *,
+        evidence: DataEvidence,
+        fields: Sequence[str],
+        dictionary_fields: Sequence[str],
+        pit_timestamps_complete: bool,
+        coverage: float,
+        authorization_match: bool,
+        checksum_ok: bool,
+        min_coverage: float = 0.99,
+    ) -> GateDecision:
+        """G1 数据门 —— 隔离墙与数据分级**由门禁自己取证**。
+
+        与其他门禁的关键区别：
+
+        - **隔离墙未闭环 / 跨租户越权 → BLOCKED**（不是 REJECT）。
+          数据来源不可信时，后面所有指标都不可信 ——
+          驳回一个"数据有问题"的因子没有意义，**要阻断整条链**。
+        - L3 数据必须 ``local_only`` —— 否则违反 PRD 14.4「零出网」。
+        """
+        self.engine._ensure_available()
+
+        blocked: list[str] = []
+        gaps: list[str] = []
+
+        # --- 隔离墙取证 ---
+        if evidence.open_wall_events > 0:
+            blocked.append(
+                f"隔离墙有 {evidence.open_wall_events} 条未闭环事件"
+                "（PRD 6.11：必须闭环）"
+            )
+        if evidence.cross_tenant_rows_dropped > 0:
+            blocked.append(
+                f"查询结果中有 {evidence.cross_tenant_rows_dropped} 条跨租户越权条目"
+                "（PRD 6.11：跨租户越权 0）"
+            )
+
+        # --- 数据分级（PRD 14.4） ---
+        if evidence.classification_level == "L3" and not evidence.local_only:
+            blocked.append("L3 机密数据未按本地处理要求处理（PRD 14.4：L3 零出网）")
+
+        # --- 常规数据门 ---
+        unknown = [f for f in fields if f not in set(dictionary_fields)]
+        if unknown:
+            gaps.append(f"字段不在数据字典中: {unknown}")
+        if not pit_timestamps_complete:
+            gaps.append("PIT 三时间戳（event/publish/ingest）不齐备")
+        if coverage < min_coverage:
+            gaps.append(f"字段覆盖率 {coverage:.4f} < {min_coverage}")
+        if not authorization_match:
+            gaps.append("数据授权范围不匹配")
+        if not checksum_ok:
+            gaps.append("快照校验和不匹配")
+
+        metrics = {
+            **evidence.to_dict(),
+            "unknown_fields": unknown,
+            "coverage": coverage,
+            "pit_timestamps_complete": pit_timestamps_complete,
+            "authorization_match": authorization_match,
+            "checksum_ok": checksum_ok,
+        }
+        thresholds = {
+            "min_coverage": min_coverage,
+            "dictionary_size": len(dictionary_fields),
+            "max_open_wall_events": 0,
+            "max_cross_tenant_rows": 0,
+        }
+
+        if blocked:
+            return self.engine._new_decision(
+                GateCode.G1_DATA, ctx, Verdict.BLOCKED,
+                metrics=metrics, thresholds=thresholds,
+                reject_reason_code=ReasonCode.CROSS_TENANT_ACCESS.value,
+                reject_detail="；".join(blocked),
+                gaps=blocked,
+            )
+        if gaps:
+            return self.engine._new_decision(
+                GateCode.G1_DATA, ctx, Verdict.REJECT,
+                metrics=metrics, thresholds=thresholds,
+                reject_reason_code=RejectReason.DATA_PROBLEM.value,
+                reject_detail="；".join(gaps),
+                gaps=gaps,
+            )
+        return self.engine._new_decision(
+            GateCode.G1_DATA, ctx, Verdict.PASS, metrics=metrics, thresholds=thresholds
+        )
 
     # ==================================================================
     # G3 · 取证式过拟合门
@@ -370,6 +530,7 @@ class GatePipeline:
         rollback_plan: str | None,
         repro: ReproEvidence | None = None,
         determinism_stages: Sequence[str] | None = None,
+        holdout: HoldoutEvidence | None = None,
     ) -> GateDecision:
         """G6 上线门 —— 所有条件**由流水线取证**，不接受自证。
 
@@ -428,8 +589,28 @@ class GatePipeline:
             blocked.append("缺少确定性基线（PRD 10.4：上线要求用确定性配置重跑一次作为基准）")
 
         # --- 4. 盲测（PRD 8.2 L2 策略级） ---
-        if not evidence.holdout_passed:
-            blocked.append("盲测未通过（Holdout OOS/IS ≥ 0.5 未验证）")
+        # 优先用取证材料（能看清"开过盒没有""比值多少""额度用了多少"）。
+        # 没有取证材料时，兼容字段 `holdout_passed` **不能单独构成"通过"** ——
+        # 它只表示"调用方声称通过"，属于自证。按本模块"取证取代自证"的原则，
+        # 拿不到盲测取证材料一律阻断（宁可不能上线）。
+        if holdout is not None:
+            if not holdout.opened:
+                blocked.append("盲测未开盒（PRD 8.2：Holdout 是策略级最后一道防线）")
+            elif not holdout.passed:
+                blocked.append(
+                    f"盲测未通过（OOS/IS {holdout.oos_is_ratio:.2f}，"
+                    "要求 ≥ 0.5）"
+                )
+            if holdout.boxes_used > holdout.annual_limit:
+                blocked.append(
+                    f"开盒次数 {holdout.boxes_used} 超过年度上限 "
+                    f"{holdout.annual_limit}（PRD 8.6 / OP-3）"
+                )
+        else:
+            blocked.append(
+                "未提交盲测取证材料（PRD 8.2：Holdout 是策略级最后一道防线，"
+                "不接受调用方自述'已通过'）"
+            )
 
         # --- 5. 复现失败冻结（PRD 10.5 P1） ---
         if evidence.strategy_frozen:
@@ -460,6 +641,7 @@ class GatePipeline:
             "repro": repro.to_dict() if repro else None,
             "determinism_ok": determinism_ok,
             "holdout_passed": evidence.holdout_passed,
+            "holdout": holdout.to_dict() if holdout else None,
             "strategy_frozen": evidence.strategy_frozen,
             "wall_crossing_hits": evidence.wall_crossing_hits,
             "quota_matches_capacity": quota_matches_capacity,
@@ -643,4 +825,66 @@ class GatePipeline:
         """登记确定性基线（PRD 10.4 上线基准）。"""
         self.determinism_registry.register_baseline(
             run_id=run_id, config_hash=config_hash
+        )
+
+    def collect_data_evidence(
+        self,
+        *,
+        tenant_id: str,
+        classification_level: str = "L1",
+        local_only: bool = True,
+        unknown_fields: Sequence[str] = (),
+    ) -> DataEvidence:
+        """从 ``TenantIsolation`` **实际状态**采集 G1 取证材料。
+
+        这就是"取证"的含义 —— 门禁不问调用方"隔离墙有没有问题"，
+        而是**自己去看隔离墙的运行状态**。
+        """
+        report = self.isolation.isolation_report()
+        by_kind = report.get("by_kind", {})
+        return DataEvidence(
+            open_wall_events=int(report.get("open_events", 0)),
+            cross_tenant_rows_dropped=int(
+                by_kind.get("cross_tenant_row_dropped", 0)
+            ),
+            mnpi_rejected=int(by_kind.get("deny_source_rejected", 0)),
+            classification_level=classification_level,
+            local_only=local_only,
+            unknown_fields=tuple(unknown_fields),
+        )
+
+    def collect_holdout_evidence(
+        self,
+        *,
+        researcher: str,
+        year: int,
+        verdict_id: str = "",
+    ) -> HoldoutEvidence:
+        """从 ``HoldoutRegistry`` **实际状态**采集盲测取证材料。"""
+        from ..overfit.holdout import HoldoutRegistry  # 延迟导入避免环
+
+        registry: HoldoutRegistry = getattr(self, "_holdout_registry", None)
+        if registry is None:
+            registry = HoldoutRegistry()
+            self._holdout_registry = registry
+
+        opened = False
+        passed = False
+        ratio = 0.0
+        ticket_id = ""
+        if verdict_id:
+            verdict = registry.verdict(verdict_id)
+            opened = True
+            passed = verdict.passed
+            ratio = verdict.oos_is_ratio
+            ticket_id = verdict.ticket_id
+
+        return HoldoutEvidence(
+            opened=opened,
+            passed=passed,
+            oos_is_ratio=ratio,
+            boxes_used=registry.used_boxes(researcher, year),
+            annual_limit=registry.remaining_boxes(researcher, year)
+            + registry.used_boxes(researcher, year),
+            ticket_id=ticket_id,
         )

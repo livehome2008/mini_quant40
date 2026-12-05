@@ -132,6 +132,17 @@ from .pipeline import (
     LaunchEvidence,
     ReproEvidence,
 )
+from .resilience import (
+    RTO_BUDGET_SECONDS,
+    SLA_TARGETS,
+    AvailabilityTracker,
+    AvailabilityWindow,
+    DrillResult,
+    ReplicatedLedger,
+    RecoveryDrill,
+    ServiceDomain,
+    SlaTarget,
+)
 from .resources import (
     ONLINE_BLOCKING_BUDGET_SECONDS,
     BlockingLedger,
@@ -433,4 +444,16 @@ __all__ = [
     "ReproEvidence",
     "LaunchEvidence",
     "ChangeEvidence",
+    "DataEvidence",
+    "HoldoutEvidence",
+    # 可用性与容灾 (PRD 12.3)
+    "ReplicatedLedger",
+    "AvailabilityTracker",
+    "AvailabilityWindow",
+    "RecoveryDrill",
+    "DrillResult",
+    "ServiceDomain",
+    "SlaTarget",
+    "SLA_TARGETS",
+    "RTO_BUDGET_SECONDS",
 ]
