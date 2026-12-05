@@ -6,6 +6,17 @@ Harness 层不可绕过 —— Agent 与数据/交易之间**不存在直连网�
 
 from __future__ import annotations
 
+from .appeal import (
+    AppealCase,
+    AppealChannel,
+    AppealDecision,
+    AppealStatus,
+    FalseKillReview,
+    FalseKillTracker,
+    ScreenResult,
+    ScreenStage,
+    TwoStageScreener,
+)
 from .approval import ApprovalEvent, ApprovalStatus, ApprovalTask, ApprovalWorkflow
 from .audit import (
     AuditEvent,
@@ -51,6 +62,30 @@ from .master_data import (
     FilingReportBuilder,
     MasterDataRecord,
     MasterDataRegistry,
+)
+from .metrics import (
+    GUARDRAILS,
+    NORTH_STAR,
+    FactorOutcome,
+    FactorOutcomeRegistry,
+    GuardrailBand,
+    MetricRegistry,
+    MetricStatus,
+    MetricValue,
+    MetricsReport,
+)
+from .operations import (
+    CAPACITY_STAGES,
+    DEGRADATION_PLANS,
+    IMMUTABLE_ASPECTS,
+    CapacityGuard,
+    CapacityLevel,
+    CapacityStage,
+    DegradationAction,
+    DegradationPlan,
+    DegradationPlanLevel,
+    DegradationTrigger,
+    apply_degradation,
 )
 from .order_firewall import (
     AlgoType,
@@ -213,4 +248,36 @@ __all__ = [
     "FilingElement",
     "ClauseAnchorTable",
     "ClauseAnchor",
+    # appeal / false-kill control (PRD 8.5)
+    "AppealChannel",
+    "AppealCase",
+    "AppealDecision",
+    "AppealStatus",
+    "TwoStageScreener",
+    "ScreenResult",
+    "ScreenStage",
+    "FalseKillTracker",
+    "FalseKillReview",
+    # metrics / guardrails (PRD 15.4)
+    "MetricRegistry",
+    "MetricsReport",
+    "MetricValue",
+    "MetricStatus",
+    "GuardrailBand",
+    "GUARDRAILS",
+    "NORTH_STAR",
+    "FactorOutcome",
+    "FactorOutcomeRegistry",
+    # operations / degradation / capacity (PRD 18.1 / 18.3)
+    "apply_degradation",
+    "DEGRADATION_PLANS",
+    "DegradationPlan",
+    "DegradationPlanLevel",
+    "DegradationTrigger",
+    "DegradationAction",
+    "CapacityGuard",
+    "CapacityLevel",
+    "CapacityStage",
+    "CAPACITY_STAGES",
+    "IMMUTABLE_ASPECTS",
 ]

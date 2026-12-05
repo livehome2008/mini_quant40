@@ -15,6 +15,15 @@ from .detector import (
     StrategyLevelResult,
     YearlyStabilityResult,
 )
+from .holdout import (
+    ANNUAL_BLIND_BOX_LIMIT,
+    HOLDOUT_WINDOW_MONTHS,
+    OOS_IS_MIN,
+    BlindBoxTicket,
+    HoldoutPeriod,
+    HoldoutRegistry,
+    HoldoutVerdict,
+)
 from .lookahead import (
     FieldLevelFinding,
     LookaheadReport,
@@ -38,4 +47,11 @@ __all__ = [
     "LookaheadReport",
     "LookaheadViolation",
     "FieldLevelFinding",
+    "HoldoutRegistry",
+    "HoldoutVerdict",
+    "BlindBoxTicket",
+    "HoldoutPeriod",
+    "OOS_IS_MIN",
+    "ANNUAL_BLIND_BOX_LIMIT",
+    "HOLDOUT_WINDOW_MONTHS",
 ]
