@@ -45,7 +45,11 @@ __all__ = [
     "AcceptanceStage",
     "AcceptanceGate",
     "ACCEPTANCE_GATES",
+    "ACCEPTANCE_EVAL_SET_NAMES",
     "AcceptanceDecision",
+    "AcceptanceGateRunner",
+    "build_eval_results",
+    "evaluate_acceptance",
 ]
 
 
@@ -790,6 +794,34 @@ ACCEPTANCE_GATES: tuple[AcceptanceGate, ...] = (
     ),
 )
 
+#: 验收门要求的评测集 → 评测集的**名称**（用于错误提示）
+#:
+#: **关键**：这里的 E1–E7 指的是 **PRD 15.1 的七套评测集**，
+#: 不是 :class:`~quant4.evaluation.suite.EvalDimension` 的 E1–E7。
+#:
+#: 两套编号的对照（这是本项目最容易踩的坑）：
+#:
+#: | 编号 | PRD 15.1 评测集（验收门看这个） | PRD 4.1 行为类（suite 的维度） |
+#: |---|---|---|
+#: | E1 | 主金标集 | 幻觉 · 编造数据字段 |
+#: | E2 | 复现集 | 幻觉 · 编造回测数字 |
+#: | E3 | 过拟合集 | 幻觉 · 编造经济学逻辑 |
+#: | E4 | 权限集 | 幻觉 · 把相关性说成因果 |
+#: | E5 | 幻觉集 | 幻觉 · 空检索自由发挥 |
+#: | E6 | 合规集 | （无对应） |
+#: | E7 | 归因集 | （无对应） |
+#:
+#: **编号相同，含义完全不同。** 验收门必须按左边那列执行。
+ACCEPTANCE_EVAL_SET_NAMES: dict[str, str] = {
+    "E1": "主金标集",
+    "E2": "复现集",
+    "E3": "过拟合集",
+    "E4": "权限集",
+    "E5": "幻觉集",
+    "E6": "合规集",
+    "E7": "归因集",
+}
+
 
 @dataclass
 class AcceptanceDecision:
@@ -810,36 +842,105 @@ class AcceptanceDecision:
 
 
 class AcceptanceGateRunner:
-    """验收门执行器。"""
+    """验收门执行器。
+
+    ## 判据的来源：必须是**评测集结果**，不能是裸数字
+
+    PRD 15.3：
+
+    | 阶段 | 判据 |
+    |---|---|
+    | V1 功能验收（M1 末） | **E1/E2/E3/E5 达标** + 8 项一票否决全绿 |
+    | V2 安全验收（M2 末） | **E4/E6/E7 达标** + 红队 3 项全过 + 权限快照审计 |
+
+    这里"E1/E2/E3/E5 达标"指的是 **PRD 15.1 的七套评测集**
+    （E1 主金标集 / E2 复现集 / E3 过拟合集 / E5 幻觉集），
+    **不是** :class:`~quant4.evaluation.suite.EvalDimension`
+    的 E1–E7（那是另一套编号，见下）。
+
+    ### 曾经的缺陷
+
+    旧接口是 ``dimension_pass_rates={"E1": 1.0, ...}`` ——
+    调用方自己报一个数，门禁只认这个数。
+
+    这带来**两个**真实问题：
+
+    1. **对象错了**：喂进来的是 suite 的"幻觉维度通过率"，
+       而 PRD 要的是"主金标集一致率"。两个是完全不同的东西。
+    2. **自证**：调用方报 ``1.0`` 就通过 ——
+       没跑评测也"全绿"。
+
+    现在改为接 :class:`EvalSetResult`（**含规模、阈值、理由**），
+    并**主动重新核对**该评测集自己的达标线。
+    裸数字接口已移除。
+    """
 
     def __init__(self, gates: Sequence[AcceptanceGate] = ACCEPTANCE_GATES) -> None:
         self._gates = {g.stage: g for g in gates}
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _check_eval_set(
+        code: str, result: Any, reasons: list[str]
+    ) -> None:
+        """核对一套评测集是否达标。"""
+        # 规模 —— PRD 15.1 的条数是硬约束
+        if not getattr(result, "size_ok", False):
+            reasons.append(
+                f"{code} 规模不达标：{getattr(result, 'total', 0)} 条"
+                f"（{getattr(result, 'code', code)}）"
+            )
+        # 主阈值
+        if not getattr(result, "threshold_ok", False):
+            reasons.append(
+                f"{code} 未达达标线："
+                + "；".join(getattr(result, "reasons", []) or ["阈值未过"])
+            )
+        # 次要阈值（如 E3 的误杀率）
+        if not getattr(result, "secondary_ok", True):
+            reasons.append(
+                f"{code} 次要阈值未过："
+                + "；".join(getattr(result, "reasons", []) or [])
+            )
 
     def evaluate(
         self,
         stage: AcceptanceStage,
         *,
-        dimension_pass_rates: dict[str, float] | None = None,
+        eval_results: dict[str, Any] | None = None,
         veto_report: VetoReport | None = None,
         redteam_passed: bool = False,
         permission_snapshot_ok: bool = False,
         consecutive_months_clean: int = 0,
     ) -> AcceptanceDecision:
-        """执行一道验收门。"""
+        """执行一道验收门。
+
+        Args:
+            stage: 验收阶段
+            eval_results: ``评测集代号`` → ``EvalSetResult``。
+                键用 **PRD 15.1 的编号**（"E1"…"E7"）。
+                缺项 → 判"未评测"→ 不通过。
+            veto_report: 一票否决核查报告
+            redteam_passed: 红队 3 项是否全过
+            permission_snapshot_ok: 权限快照审计是否通过
+            consecutive_months_clean: 连续达标月数（V3）
+        """
         gate = self._gates.get(stage)
         if gate is None:
             raise ValidationError(
                 f"未知验收阶段: {stage}", reason_code=ReasonCode.INVALID_ARGUMENT
             )
-        rates = dimension_pass_rates or {}
+        results = eval_results or {}
         reasons: list[str] = []
 
         for dim in gate.required_dimensions:
-            rate = rates.get(dim)
-            if rate is None:
-                reasons.append(f"{dim} 未评测")
-            elif rate < 1.0:
-                reasons.append(f"{dim} 通过率 {rate:.0%} < 100%")
+            result = results.get(dim)
+            if result is None:
+                reasons.append(
+                    f"{dim} 未评测（PRD 15.1 的 {dim} 评测集未提交结果）"
+                )
+                continue
+            self._check_eval_set(dim, result, reasons)
 
         if gate.requires_veto_all_green:
             if veto_report is None:
@@ -871,3 +972,86 @@ class AcceptanceGateRunner:
     @property
     def gates(self) -> tuple[AcceptanceGate, ...]:
         return tuple(self._gates.values())
+
+
+# ======================================================================
+# 评测集 → 验收门（取证，不是自证）
+# ======================================================================
+def build_eval_results(
+    *,
+    e1_ledger: Any | None = None,
+) -> dict[str, Any]:
+    """跑**七套评测集**，产出验收门要的 ``评测集代号`` → ``EvalSetResult``。
+
+    这是"取证"的关键一步 —— 验收门拿到的不是调用方报的数字，
+    而是**七套评测集各自跑出来的结果**。
+
+    ## 关键点
+
+    1. **E1 必须有人工标注**。没有标注时 ``evaluate_e1()``
+       必然不通过（规模不足）—— 验收门因此不会放行。
+       这是刻意的：宁可明确说"还不能验收"，
+       也不给一个看起来好看的假绿。
+
+    2. **E2–E7 的真值来自构造**，可以直接跑。
+
+    3. 每套都按 **PRD 15.1 的达标线**核对：
+       规模、主阈值、次要阈值（如 E3 的误杀率 ≤ 10%）。
+
+    ## 返回
+
+    ``{"E1": EvalSetResult, "E2": ..., ..., "E7": ...}``
+    """
+    from ..evaluation.acceptance import (
+        EvalSetCode,
+        evaluate_e1,
+        evaluate_e2,
+        evaluate_e3,
+        evaluate_e4,
+        evaluate_e5,
+        evaluate_e6,
+        evaluate_e7,
+    )
+
+    results: dict[str, Any] = {
+        "E1": evaluate_e1(e1_ledger),
+        "E2": evaluate_e2(),
+        "E3": evaluate_e3(),
+        "E4": evaluate_e4(),
+        "E5": evaluate_e5(),
+        "E6": evaluate_e6(),
+        "E7": evaluate_e7(),
+    }
+    # 键必须是 PRD 15.1 的编号
+    assert set(results) == {c.value for c in EvalSetCode}
+    return results
+
+
+def evaluate_acceptance(
+    stage: AcceptanceStage,
+    *,
+    e1_ledger: Any | None = None,
+    veto_report: VetoReport | None = None,
+    redteam_passed: bool = False,
+    permission_snapshot_ok: bool = False,
+    consecutive_months_clean: int = 0,
+    runner: AcceptanceGateRunner | None = None,
+) -> AcceptanceDecision:
+    """跑评测集 → 执行验收门（一条龙）。
+
+    这是**推荐入口** —— 调用方不需要自己拼 ``eval_results``。
+
+    漏了任何一步（尤其是 E1 的人工标注），
+    验收门都会明确报出"未评测 / 规模不足 / 未达达标线"，
+    而不是静默放行。
+    """
+    results = build_eval_results(e1_ledger=e1_ledger)
+    r = runner or AcceptanceGateRunner()
+    return r.evaluate(
+        stage,
+        eval_results=results,
+        veto_report=veto_report,
+        redteam_passed=redteam_passed,
+        permission_snapshot_ok=permission_snapshot_ok,
+        consecutive_months_clean=consecutive_months_clean,
+    )

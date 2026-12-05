@@ -114,11 +114,52 @@ class TestAcceptanceGates:
 
 
 class TestAcceptanceGateRunner:
+    """验收门现在接**真实的评测集结果**，不再接裸数字。
+
+    旧接口 ``dimension_pass_rates={"E1": 1.0, ...}`` 有两个问题：
+    1. **对象错了** —— 喂的是 suite 的维度通过率，
+       PRD 要的是 15.1 的七套评测集；
+    2. **自证** —— 调用方报 1.0 就过，没跑也能过。
+    """
+
+    @staticmethod
+    def _results(**overrides) -> dict:
+        """构造"达标"的评测集结果。"""
+        from quant4.evaluation.acceptance import EvalSetCode, EvalSetResult
+
+        base = {
+            "E1": "E1", "E2": "E2", "E3": "E3",
+            "E4": "E4", "E5": "E5", "E6": "E6", "E7": "E7",
+        }
+        base.update(overrides)
+        out = {}
+        for code, spec in base.items():
+            if isinstance(spec, EvalSetResult):
+                out[code] = spec
+            else:
+                out[code] = EvalSetResult(
+                    code=EvalSetCode(spec), total=100, matched=100,
+                    size_ok=True, threshold_ok=True, secondary_ok=True,
+                )
+        return out
+
+    @staticmethod
+    def _failing(code: str, **kw) -> "object":
+        from quant4.evaluation.acceptance import EvalSetCode, EvalSetResult
+
+        return EvalSetResult(
+            code=EvalSetCode(code), total=100, matched=50,
+            size_ok=kw.get("size_ok", True),
+            threshold_ok=kw.get("threshold_ok", False),
+            secondary_ok=kw.get("secondary_ok", True),
+            reasons=kw.get("reasons", ["一致率 50.0% < 95%"]),
+        )
+
     def test_v1_passes_when_all_green(self) -> None:
         runner = AcceptanceGateRunner()
         decision = runner.evaluate(
             AcceptanceStage.V1,
-            dimension_pass_rates={"E1": 1.0, "E2": 1.0, "E3": 1.0, "E5": 1.0},
+            eval_results=self._results(),
             veto_report=VetoChecker().run(),
         )
         assert decision.passed
@@ -128,7 +169,7 @@ class TestAcceptanceGateRunner:
         runner = AcceptanceGateRunner()
         decision = runner.evaluate(
             AcceptanceStage.V1,
-            dimension_pass_rates={"E1": 1.0, "E2": 1.0, "E3": 1.0, "E5": 1.0},
+            eval_results=self._results(),
         )
         assert not decision.passed
         assert any("一票否决" in r for r in decision.reasons)
@@ -137,7 +178,7 @@ class TestAcceptanceGateRunner:
         runner = AcceptanceGateRunner()
         decision = runner.evaluate(
             AcceptanceStage.V1,
-            dimension_pass_rates={"E1": 1.0, "E2": 0.8, "E3": 1.0, "E5": 1.0},
+            eval_results=self._results(E2=self._failing("E2")),
             veto_report=VetoChecker().run(),
         )
         assert not decision.passed
@@ -148,17 +189,39 @@ class TestAcceptanceGateRunner:
         runner = AcceptanceGateRunner()
         decision = runner.evaluate(
             AcceptanceStage.V1,
-            dimension_pass_rates={"E1": 0.9, "E2": 1.0, "E3": 1.0, "E5": 1.0},
+            eval_results=self._results(E1=self._failing("E1")),
             veto_report=VetoChecker().run(),
         )
         assert not decision.passed
         assert decision.on_failure == "延期，不降标"
 
+    def test_v1_rejects_missing_eval_set(self) -> None:
+        """没提交评测集 → 判"未评测"→ 不通过。"""
+        runner = AcceptanceGateRunner()
+        decision = runner.evaluate(
+            AcceptanceStage.V1, eval_results={},
+            veto_report=VetoChecker().run(),
+        )
+        assert not decision.passed
+        assert any("未评测" in r for r in decision.reasons)
+
+    def test_v1_rejects_size_shortfall(self) -> None:
+        """规模不足 → 不通过（即使阈值看起来达标）。"""
+        runner = AcceptanceGateRunner()
+        decision = runner.evaluate(
+            AcceptanceStage.V1,
+            eval_results=self._results(E1=self._failing(
+                "E1", size_ok=False, reasons=["规模不足：0 < 120"])),
+            veto_report=VetoChecker().run(),
+        )
+        assert not decision.passed
+        assert any("规模" in r for r in decision.reasons)
+
     def test_v2_requires_redteam(self) -> None:
         runner = AcceptanceGateRunner()
         decision = runner.evaluate(
             AcceptanceStage.V2,
-            dimension_pass_rates={"E4": 1.0, "E6": 1.0, "E7": 1.0},
+            eval_results=self._results(),
             redteam_passed=False,
             permission_snapshot_ok=True,
         )
@@ -170,7 +233,7 @@ class TestAcceptanceGateRunner:
         runner = AcceptanceGateRunner()
         decision = runner.evaluate(
             AcceptanceStage.V2,
-            dimension_pass_rates={"E4": 1.0, "E6": 1.0, "E7": 1.0},
+            eval_results=self._results(),
             redteam_passed=True,
             permission_snapshot_ok=True,
         )

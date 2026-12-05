@@ -7,6 +7,7 @@ Harness 层不可绕过 —— Agent 与数据/交易之间**不存在直连网�
 from __future__ import annotations
 
 from .acceptance import (
+    ACCEPTANCE_EVAL_SET_NAMES,
     ACCEPTANCE_GATES,
     VETO_ITEMS,
     AcceptanceDecision,
@@ -17,6 +18,8 @@ from .acceptance import (
     VetoCode,
     VetoItem,
     VetoReport,
+    build_eval_results,
+    evaluate_acceptance,
 )
 from .appeal import (
     AppealCase,
@@ -442,6 +445,9 @@ __all__ = [
     "AcceptanceStage",
     "AcceptanceGate",
     "AcceptanceGateRunner",
+    "ACCEPTANCE_EVAL_SET_NAMES",
+    "build_eval_results",
+    "evaluate_acceptance",
     "AcceptanceDecision",
     "ACCEPTANCE_GATES",
     # latency budgets (PRD 12.1)
