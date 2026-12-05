@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from typing import Any, Mapping, Sequence
+
 from ..common.hashing import stable_id
 from ..domain.base import Artifact
 from ..errors import ReasonCode, ValidationError
@@ -25,14 +27,30 @@ from .deviation_metrics import (
     DeviationCalculator,
     DeviationObservation,
 )
+from .health_metrics import (
+    ANOMALY_METRICS,
+    DECAY_METRICS,
+    EXECUTION_METRICS,
+    HEALTH_METRICS,
+    HealthCalculator,
+    MetricCategory,
+    MetricObservation,
+)
 
 __all__ = [
     "ALERT_LEVELS",
     "MONITORED_METRICS",
     "DEVIATION_METRICS",
+    "DECAY_METRICS",
+    "EXECUTION_METRICS",
+    "ANOMALY_METRICS",
+    "HEALTH_METRICS",
     "MonitoringAgent",
     "DeviationCalculator",
     "DeviationObservation",
+    "HealthCalculator",
+    "MetricObservation",
+    "MetricCategory",
 ]
 
 #: 告警分级（P0 最严重）
@@ -42,24 +60,15 @@ ALERT_LEVELS = ("P0", "P1", "P2", "P3")
 #:
 #: **四类指标**（PRD 5.5）：
 #: ① 偏离 → 见 :mod:`quant4.agents.deviation_metrics`
-#: ② 衰减 → ``ic_decay`` / ``turnover_spike`` / ``win_rate`` / ``crowding``
-#: ③ 执行 → ``slippage_ratio`` / ``fill_rate`` / ``impact_cost``
+#: ② 衰减 → ``ic_decay`` / ``turnover_spike`` / ``win_rate_drop`` / ``crowding``
+#: ③ 执行 → ``slippage_ratio`` / ``fill_rate_drop`` / ``impact_cost``
 #: ④ 异常 → ``drawdown`` / ``daily_loss`` / ``concentration`` / ``liquidity_drop``
+#:
+#: **单一真源**：阈值定义在 :mod:`quant4.agents.health_metrics`，
+#: 这里直接引用，**不重复抄一遍** ——
+#: 两份表迟早会走散，而走散的那份没人会去核对。
 MONITORED_METRICS: dict[str, dict[str, float]] = {
-    # ② 衰减
-    "ic_decay": {"warn": 0.30, "critical": 0.50},
-    "turnover_spike": {"warn": 2.0, "critical": 3.0},
-    "win_rate_drop": {"warn": 0.15, "critical": 0.25},
-    "crowding": {"warn": 0.70, "critical": 0.85},
-    # ③ 执行
-    "slippage_ratio": {"warn": 1.5, "critical": 2.0},
-    "fill_rate_drop": {"warn": 0.20, "critical": 0.35},
-    "impact_cost": {"warn": 0.003, "critical": 0.006},
-    # ④ 异常
-    "drawdown": {"warn": 0.05, "critical": 0.10},
-    "daily_loss": {"warn": 0.02, "critical": 0.05},
-    "concentration": {"warn": 0.15, "critical": 0.25},
-    "liquidity_drop": {"warn": 0.30, "critical": 0.50},
+    **HEALTH_METRICS,
 }
 
 
@@ -73,14 +82,20 @@ class MonitoringAgent(BaseAgent):
         *,
         budget_limit: int = 1000,
         deviation_calculator: DeviationCalculator | None = None,
+        health_calculator: HealthCalculator | None = None,
     ) -> None:
         super().__init__(budget_limit=budget_limit)
         self._deviation_calculator = deviation_calculator or DeviationCalculator()
+        self._health_calculator = health_calculator or HealthCalculator()
 
     # ------------------------------------------------------------------
     @property
     def deviation_calculator(self) -> DeviationCalculator:
         return self._deviation_calculator
+
+    @property
+    def health_calculator(self) -> HealthCalculator:
+        return self._health_calculator
 
     # ------------------------------------------------------------------
     def classify(self, metric: str, actual: float) -> tuple[str, str]:
@@ -201,6 +216,147 @@ class MonitoringAgent(BaseAgent):
             for obs in observations
             if obs.level != "P3"
         ]
+
+    # ------------------------------------------------------------------
+    # ② 衰减 / ③ 执行 / ④ 异常（PRD 5.5）
+    # ------------------------------------------------------------------
+    def monitor_decay(
+        self,
+        *,
+        tenant_id: str,
+        strategy_id: str,
+        early_ic: float,
+        recent_ic: float,
+        early_win_rate: float,
+        recent_win_rate: float,
+        actual_turnover: float,
+        baseline_turnover: float,
+        crowding_percentile: float,
+    ) -> list[Alert]:
+        """衰减类监控（PRD 5.5 ②）。
+
+        **指标由 A5 自己算** —— 不接受调用方塞一个"胜率跌幅 0.3"进来。
+        理由：调用方提供的数字是**自证**，
+        而衰减是"策略在悄悄失效"的唯一早期信号。
+        """
+        calc = self._health_calculator
+        specs = (
+            ("ic_decay",
+             calc.ic_decay(early_ic, recent_ic),
+             {"early_ic": early_ic, "recent_ic": recent_ic}),
+            ("turnover_spike",
+             calc.turnover_spike(actual_turnover, baseline_turnover),
+             {"actual_turnover": actual_turnover,
+              "baseline_turnover": baseline_turnover}),
+            ("win_rate_drop",
+             calc.win_rate_drop(early_win_rate, recent_win_rate),
+             {"early_win_rate": early_win_rate,
+              "recent_win_rate": recent_win_rate}),
+            ("crowding",
+             calc.crowding(crowding_percentile),
+             {"crowding_percentile": crowding_percentile}),
+        )
+        return self._health_alerts(
+            tenant_id=tenant_id, strategy_id=strategy_id, specs=specs)
+
+    # ------------------------------------------------------------------
+    def monitor_execution(
+        self,
+        *,
+        tenant_id: str,
+        strategy_id: str,
+        actual_slippage: float,
+        assumed_slippage: float,
+        expected_fill_rate: float,
+        actual_fill_rate: float,
+        fills: Sequence[Any] | None = None,
+    ) -> list[Alert]:
+        """执行类监控（PRD 5.5 ③）。"""
+        calc = self._health_calculator
+        specs: list[tuple[str, float, dict[str, Any]]] = [
+            ("slippage_ratio",
+             calc.slippage_ratio(actual_slippage, assumed_slippage),
+             {"actual_slippage": actual_slippage,
+              "assumed_slippage": assumed_slippage}),
+            ("fill_rate_drop",
+             calc.fill_rate_drop(expected_fill_rate, actual_fill_rate),
+             {"expected_fill_rate": expected_fill_rate,
+              "actual_fill_rate": actual_fill_rate}),
+        ]
+        if fills:
+            specs.append((
+                "impact_cost",
+                calc.impact_cost(fills),
+                {"fill_count": len(fills)},
+            ))
+        return self._health_alerts(
+            tenant_id=tenant_id, strategy_id=strategy_id, specs=specs)
+
+    # ------------------------------------------------------------------
+    def monitor_anomaly(
+        self,
+        *,
+        tenant_id: str,
+        strategy_id: str,
+        peak_nav: float,
+        current_nav: float,
+        daily_return: float,
+        weights: Mapping[str, float],
+        avg_volume_before: float,
+        avg_volume_now: float,
+        symbol: str | None = None,
+    ) -> list[Alert]:
+        """异常类监控（PRD 5.5 ④）。"""
+        calc = self._health_calculator
+        specs: list[tuple[str, float, dict[str, Any]]] = [
+            ("drawdown",
+             calc.drawdown(peak_nav, current_nav),
+             {"peak_nav": peak_nav, "current_nav": current_nav}),
+            ("daily_loss",
+             calc.daily_loss(daily_return),
+             {"daily_return": daily_return}),
+            ("concentration",
+             calc.concentration(weights, symbol),
+             {"symbol": symbol or "<max>", "n": len(weights)}),
+            ("liquidity_drop",
+             calc.liquidity_drop(avg_volume_before, avg_volume_now),
+             {"avg_volume_before": avg_volume_before,
+              "avg_volume_now": avg_volume_now}),
+        ]
+        return self._health_alerts(
+            tenant_id=tenant_id, strategy_id=strategy_id, specs=specs)
+
+    # ------------------------------------------------------------------
+    def _health_alerts(
+        self,
+        *,
+        tenant_id: str,
+        strategy_id: str,
+        specs: Sequence[tuple[str, float, dict[str, Any]]],
+    ) -> list[Alert]:
+        """把算好的指标转成告警（只报 P0/P1）。"""
+        alerts: list[Alert] = []
+        for metric, value, detail in specs:
+            obs = self._health_calculator.observe(metric, value, detail=detail)
+            if obs.level == "P3":
+                continue
+            thresholds = HEALTH_METRICS[metric]
+            alerts.append(Alert(
+                tenant_id=tenant_id,
+                alert_id=obs.observation_id,
+                strategy_id=strategy_id,
+                level=obs.level,
+                metric=metric,
+                actual=obs.value,
+                threshold=thresholds["critical"],
+                action_taken=obs.suggested_action,
+                message=(
+                    f"[{obs.level}] {metric}={obs.value:.4f} "
+                    f"超阈值 {thresholds['critical']:.4f}"
+                    f"（{obs.category}）"
+                ),
+            ))
+        return alerts
 
     # ------------------------------------------------------------------
     def _deviation_alert(

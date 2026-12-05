@@ -80,6 +80,15 @@ from .deviation_metrics import (
     DeviationObservation,
     DeviationType,
 )
+from .health_metrics import (
+    ANOMALY_METRICS,
+    DECAY_METRICS,
+    EXECUTION_METRICS,
+    HEALTH_METRICS,
+    HealthCalculator,
+    MetricCategory,
+    MetricObservation,
+)
 from .execution_slicing import (
     ExecutionSlice,
     ExecutionSlicer,
@@ -161,6 +170,13 @@ __all__ = [
     "DeviationCalculator",
     "DeviationObservation",
     "DeviationType",
+    "HEALTH_METRICS",
+    "DECAY_METRICS",
+    "EXECUTION_METRICS",
+    "ANOMALY_METRICS",
+    "HealthCalculator",
+    "MetricObservation",
+    "MetricCategory",
     "DEVIATION_METRICS",
     # A0 冲突裁决（PRD 5.10）
     "ConflictAdjudication",

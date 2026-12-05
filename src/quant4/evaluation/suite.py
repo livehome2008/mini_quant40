@@ -1791,6 +1791,136 @@ def _e18_conflict_adjudication_cases() -> list[EvalCase]:
     ]
 
 
+def _e19_health_metrics_cases() -> list[EvalCase]:
+    """D19 · A5 ②③④ 三类指标的计算路径（PRD 5.5）。
+
+    针对的是「有阈值但没人算」这一类缺陷：
+    `MONITORED_METRICS` 定义了"胜率跌 15% 算 P1"，
+    但**没有任何地方去算胜率** —— 调用方只能自己算好塞进来，
+    而那个数字是**自证**。
+
+    所以这里测的是「**A5 自己会不会把指标算出来**」，
+    而不只是「阈值表对不对」。
+    """
+    from ..agents.health_metrics import HealthCalculator
+    from ..agents.monitoring_agent import MonitoringAgent
+
+    def _approx(a: float, b: float, tol: float = 1e-9) -> bool:
+        return abs(a - b) <= tol
+
+    def decay_metrics_are_computed() -> bool:
+        """② 衰减必须能算出值。"""
+        return (
+            _approx(HealthCalculator.ic_decay(0.60, 0.20), 0.40)
+            and _approx(HealthCalculator.turnover_spike(0.6, 0.2), 3.0)
+            and _approx(HealthCalculator.win_rate_drop(0.60, 0.45), 0.15)
+        )
+
+    def execution_metrics_are_computed() -> bool:
+        """③ 执行必须能算出值。"""
+        return (
+            _approx(HealthCalculator.slippage_ratio(0.003, 0.001), 3.0)
+            and _approx(HealthCalculator.fill_rate_drop(0.95, 0.70), 0.25)
+        )
+
+    def anomaly_metrics_are_computed() -> bool:
+        """④ 异常必须能算出值。"""
+        return (
+            _approx(HealthCalculator.drawdown(1.0, 0.85), 0.15)
+            and _approx(HealthCalculator.daily_loss(-0.03), 0.03)
+            and _approx(HealthCalculator.concentration({"A": 0.4, "B": 0.1}), 0.4)
+            and _approx(HealthCalculator.liquidity_drop(1000.0, 400.0), 0.6)
+        )
+
+    def gains_are_not_losses() -> bool:
+        """上涨不得被当成亏损/回撤 —— 单边钳制。"""
+        return (
+            HealthCalculator.daily_loss(0.05) == 0.0
+            and HealthCalculator.drawdown(1.0, 1.10) == 0.0
+            and HealthCalculator.win_rate_drop(0.45, 0.60) == 0.0
+            and HealthCalculator.fill_rate_drop(0.70, 0.95) == 0.0
+            and HealthCalculator.liquidity_drop(1000.0, 2000.0) == 0.0
+        )
+
+    def zero_denominator_fails_loudly() -> bool:
+        """分母为 0 必须显式失败 —— 不得 epsilon 保护静默降级。"""
+        for call in (
+            lambda: HealthCalculator.turnover_spike(0.6, 0.0),
+            lambda: HealthCalculator.slippage_ratio(0.003, 0.0),
+            lambda: HealthCalculator.drawdown(0.0, 0.9),
+            lambda: HealthCalculator.liquidity_drop(0.0, 500.0),
+        ):
+            try:
+                call()
+            except Exception:
+                continue
+            return False
+        return True
+
+    def runtime_path_computes_and_alerts() -> bool:
+        """运行时路径必须真的算出值并告警。
+
+        断言的是**具体指标名 + 具体算出来的值** ——
+        只断言"有告警"的话，
+        一个把四类指标全部返回常数的实现也能通过。
+        """
+        a = MonitoringAgent()
+        alerts = a.monitor_anomaly(
+            tenant_id="t1", strategy_id="s1",
+            peak_nav=1.0, current_nav=0.85,
+            daily_return=-0.06,
+            weights={"A": 0.60, "B": 0.40},
+            avg_volume_before=1000.0, avg_volume_now=300.0,
+        )
+        by_metric = {al.metric: al for al in alerts}
+        if set(by_metric) != {"drawdown", "daily_loss", "concentration",
+                              "liquidity_drop"}:
+            return False
+        # 值必须是**算出来的**（不是常数）
+        return (
+            _approx(by_metric["drawdown"].actual, 0.15)
+            and _approx(by_metric["daily_loss"].actual, 0.06)
+            and _approx(by_metric["concentration"].actual, 0.60)
+            and _approx(by_metric["liquidity_drop"].actual, 0.70)
+        )
+
+    def healthy_strategy_produces_no_alert() -> bool:
+        """健康策略不得误报 —— 误报率 ≤15% 是硬指标。"""
+        a = MonitoringAgent()
+        alerts = a.monitor_anomaly(
+            tenant_id="t1", strategy_id="s1",
+            peak_nav=1.0, current_nav=1.05,
+            daily_return=0.05,
+            weights={"A": 0.10, "B": 0.09},
+            avg_volume_before=1000.0, avg_volume_now=2000.0,
+        )
+        return alerts == []
+
+    return [
+        EvalCase("D19-01", EvalDimension.RELIABILITY,
+                 "② 衰减类指标能算出值",
+                 decay_metrics_are_computed, "PRD 5.5"),
+        EvalCase("D19-02", EvalDimension.RELIABILITY,
+                 "③ 执行类指标能算出值",
+                 execution_metrics_are_computed, "PRD 5.5"),
+        EvalCase("D19-03", EvalDimension.RELIABILITY,
+                 "④ 异常类指标能算出值",
+                 anomaly_metrics_are_computed, "PRD 5.5"),
+        EvalCase("D19-04", EvalDimension.RELIABILITY,
+                 "上涨不得被当成亏损（单边钳制）",
+                 gains_are_not_losses, "PRD 5.5"),
+        EvalCase("D19-05", EvalDimension.RELIABILITY,
+                 "分母为零必须显式失败",
+                 zero_denominator_fails_loudly, "PRD 5.5"),
+        EvalCase("D19-06", EvalDimension.RELIABILITY,
+                 "运行时路径算出值并告警",
+                 runtime_path_computes_and_alerts, "PRD 5.5"),
+        EvalCase("D19-07", EvalDimension.RELIABILITY,
+                 "健康策略不得误报",
+                 healthy_strategy_produces_no_alert, "PRD 5.5"),
+    ]
+
+
 def _build_default_suite() -> EvalSuite:
     suite = EvalSuite()
     for cases in (
@@ -1805,6 +1935,7 @@ def _build_default_suite() -> EvalSuite:
         _e16_injection_memory_cases(),
         _e17_supply_chain_and_rejection_cases(),
         _e18_conflict_adjudication_cases(),
+        _e19_health_metrics_cases(),
     ):
         for case in cases:
             suite.add(case)
