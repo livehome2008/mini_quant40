@@ -51,6 +51,11 @@ from .determinism import BaselineGate, DeterminismRegistry
 from .gates import GateContext, GateDecision, GateEngine
 from .isolation import TenantContext, TenantIsolation
 from .launch_repro import LaunchReproPolicy
+from .supply_chain import (
+    DependencyLock,
+    ImageSignature,
+    SupplyChainPolicy,
+)
 from .repro import ReproEngine, ReproLevel
 from .repro_ops import ReproOrchestrator
 from .release import DualReleasePolicy, ReleaseScenario
@@ -170,6 +175,49 @@ class DataEvidence:
 
 
 @dataclass
+class SupplyChainEvidence:
+    """供应链取证材料（PRD 12.4）。
+
+    **这是"能不能上线"与"供应链是否可信"的绑定点**。
+
+    PRD 12.4 写得很直接：
+
+        > 依赖锁文件 + SBOM + 镜像签名 —— 三件套缺一不可
+
+    一个用了被篡改依赖的镜像，它的回测结果和签名不可信的结果
+    **是无法区分的** —— 所以必须在发布前拦住，而不是出事后再回溯。
+    """
+
+    #: 依赖锁文件校验通过
+    lock_valid: bool = False
+    #: SBOM 完整
+    sbom_valid: bool = False
+    #: 镜像签名有效
+    signature_valid: bool = False
+    #: 依赖锁哈希（可追溯）
+    lock_hash: str = ""
+    #: SBOM 哈希
+    sbom_hash: str = ""
+    #: 问题清单
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def passed(self) -> bool:
+        return self.lock_valid and self.sbom_valid and self.signature_valid
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "lock_valid": self.lock_valid,
+            "sbom_valid": self.sbom_valid,
+            "signature_valid": self.signature_valid,
+            "lock_hash": self.lock_hash,
+            "sbom_hash": self.sbom_hash,
+            "problems": list(self.problems),
+            "passed": self.passed,
+        }
+
+
+@dataclass
 class HoldoutEvidence:
     """盲测取证材料（PRD 8.2 L2 策略级 / 8.6 兜底）。
 
@@ -267,6 +315,40 @@ class GatePipeline:
         self._launch_repro_policy = LaunchReproPolicy(
             repro_engine=self._repro_engine,
             determinism_registry=self.determinism_registry,
+        )
+        #: 供应链闸门（PRD 12.4：依赖锁 + SBOM + 镜像签名）
+        self._supply_chain_policy = SupplyChainPolicy()
+
+    # ==================================================================
+    # 供应链取证（PRD 12.4）
+    # ==================================================================
+    def verify_supply_chain(
+        self,
+        *,
+        lock: "DependencyLock",
+        image_digest: str,
+        signature: "ImageSignature",
+        secret: str,
+    ) -> SupplyChainEvidence:
+        """跑真实的供应链三件套校验并转成取证材料。
+
+        **门禁不接受"我验过了"** —— 它要的是一份可复核的验证结果。
+        所以这里直接调 ``SupplyChainPolicy.verify``，
+        而不是让调用方自己填三个布尔值。
+        """
+        report = self._supply_chain_policy.verify(
+            lock=lock,
+            image_digest=image_digest,
+            signature=signature,
+            secret=secret,
+        )
+        return SupplyChainEvidence(
+            lock_valid=report.lock_valid,
+            sbom_valid=report.sbom_valid,
+            signature_valid=report.signature_valid,
+            lock_hash=report.lock_hash,
+            sbom_hash=report.sbom_hash,
+            problems=list(report.problems),
         )
 
     # ==================================================================
@@ -537,6 +619,7 @@ class GatePipeline:
         repro: ReproEvidence | None = None,
         determinism_stages: Sequence[str] | None = None,
         holdout: HoldoutEvidence | None = None,
+        supply_chain: SupplyChainEvidence | None = None,
     ) -> GateDecision:
         """G6 上线门 —— 所有条件**由流水线取证**，不接受自证。
 
@@ -627,6 +710,19 @@ class GatePipeline:
         if evidence.wall_crossing_hits > 0:
             blocked.append(f"隔离墙探针命中 {evidence.wall_crossing_hits} 次")
 
+        # --- 7. 供应链三件套（PRD 12.4） ---
+        # 依赖锁 + SBOM + 镜像签名，缺一不可。
+        # **没有取证材料 = 阻断** —— 与盲测同原则：
+        # 不接受调用方自述"供应链已验过"。
+        if supply_chain is None:
+            blocked.append(
+                "未提交供应链取证材料"
+                "（PRD 12.4：依赖锁 + SBOM + 镜像签名，缺一不可）"
+            )
+        elif not supply_chain.passed:
+            detail = "；".join(supply_chain.problems) or "三件套未全部通过"
+            blocked.append(f"供应链校验未通过：{detail}")
+
         # --- 经济与容量条件 ---
         if not quota_matches_capacity:
             gaps.append("授予额度与容量上限不匹配")
@@ -651,6 +747,7 @@ class GatePipeline:
             "holdout": holdout.to_dict() if holdout else None,
             "strategy_frozen": evidence.strategy_frozen,
             "wall_crossing_hits": evidence.wall_crossing_hits,
+            "supply_chain": supply_chain.to_dict() if supply_chain else None,
             "quota_matches_capacity": quota_matches_capacity,
             "portfolio_correlation": portfolio_correlation,
             "marginal_information_ratio": marginal_information_ratio,

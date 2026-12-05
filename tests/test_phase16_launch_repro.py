@@ -348,6 +348,7 @@ class TestPipelineDelegation:
             rollback_plan="plan",
             repro=_repro_evidence({ReproLevel.L2_DAILY}),
             holdout=_holdout(),
+            supply_chain=_supply_chain(),
         )
         assert decision.verdict.value != "BLOCKED"
 
@@ -383,6 +384,7 @@ class TestPipelineDelegation:
             rollback_plan="plan",
             repro=_repro_evidence({ReproLevel.L1_RESULT}),
             holdout=_holdout(),
+            supply_chain=_supply_chain(),
         )
         assert pipeline_decision.verdict.value == "BLOCKED"
         assert any("L2" in g for g in pipeline_decision.gaps)
@@ -415,6 +417,18 @@ def _holdout():
         boxes_used=1,
         annual_limit=3,
         ticket_id="ht-1",
+    )
+
+
+def _supply_chain():
+    from quant4.harness.pipeline import SupplyChainEvidence
+
+    return SupplyChainEvidence(
+        lock_valid=True,
+        sbom_valid=True,
+        signature_valid=True,
+        lock_hash="lh",
+        sbom_hash="sh",
     )
 
 

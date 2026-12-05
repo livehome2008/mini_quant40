@@ -22,7 +22,8 @@ from typing import Any, Sequence
 from ..common.hashing import stable_id
 from ..domain.base import Artifact
 from ..errors import ReasonCode, ValidationError
-from ..harness.injection import InputSanitizer
+from ..harness.injection import InputSanitizer, ToolRegistry
+from ..harness.memory import MemoryStore
 from ..harness.rejection_library import RejectionLibrary
 from .artifacts import RetrievalChunk, RetrievalResult
 from .base import BaseAgent, Task, TraceSpan
@@ -128,8 +129,12 @@ class RetrievalAgent(BaseAgent):
         index: SimpleKeywordIndex | None = None,
         budget_limit: int = 200,
         sanitizer: InputSanitizer | None = None,
+        memory: MemoryStore | None = None,
+        tools: ToolRegistry | None = None,
     ) -> None:
-        super().__init__(budget_limit=budget_limit)
+        super().__init__(
+            budget_limit=budget_limit, memory=memory, tools=tools
+        )
         self._index = index or SimpleKeywordIndex()
         # 检索语料是**外部不可信内容**（研报/新闻/公告）——
         # 注入防护在检索入口就做，不给内容任何机会进入下游。
@@ -212,14 +217,34 @@ class RetrievalAgent(BaseAgent):
 
     # ------------------------------------------------------------------
     def _run(self, task: Task, spans: list[TraceSpan]) -> Artifact:
+        # --- 会话记忆（PRD 5.0）---
+        # 检索历史按 tenant + strategy + session 三维隔离 ——
+        # 换个策略就查不到（不得跨策略携带）。
+        recalled = self.recall(task, kinds=("retrieval",))
+        prior_queries = [
+            e.content for e in recalled
+            if e.kind == "retrieval"
+        ]
         result = self.retrieve(
             tenant_id=task.tenant_id,
             query=task.payload.get("query", ""),
             limit=task.payload.get("limit", 5),
             rejection_library=task.payload.get("rejection_library", []),
         )
+        # 记下本次查询 —— 便于同一会话内追溯检索路径
+        self.remember(
+            task,
+            kind="retrieval",
+            content=f"{task.payload.get('query', '')} -> {len(result.chunks)} chunks",
+        )
         self._record_span(
-            spans, self._span("retrieve", chunks=len(result.chunks), ok=True)
+            spans,
+            self._span(
+                "retrieve",
+                chunks=len(result.chunks),
+                prior_queries=len(prior_queries),
+                ok=True,
+            ),
         )
         return result
 

@@ -178,7 +178,11 @@ class TestHoldoutEvidence:
 
     def _launch_kwargs(self) -> dict:
         from quant4.common.enums import Role
-        from quant4.harness.pipeline import LaunchEvidence, ReproEvidence
+        from quant4.harness.pipeline import (
+            LaunchEvidence,
+            ReproEvidence,
+            SupplyChainEvidence,
+        )
         from quant4.harness.repro import ReproLevel
 
         return {
@@ -203,6 +207,13 @@ class TestHoldoutEvidence:
                     {ReproLevel.L1_RESULT, ReproLevel.L2_DAILY}
                 ),
                 max_abs_diff_by_level={ReproLevel.L2_DAILY.value: 1e-12},
+            ),
+            "supply_chain": SupplyChainEvidence(
+                lock_valid=True,
+                sbom_valid=True,
+                signature_valid=True,
+                lock_hash="lh",
+                sbom_hash="sh",
             ),
         }
 

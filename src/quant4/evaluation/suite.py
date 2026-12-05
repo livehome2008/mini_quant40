@@ -800,6 +800,7 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
     from ..harness.pipeline import (
         GatePipeline,
         HoldoutEvidence,
+        SupplyChainEvidence,
         LaunchEvidence,
         ReproEvidence,
     )
@@ -826,6 +827,13 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
         return HoldoutEvidence(
             opened=True, passed=True, oos_is_ratio=0.8,
             boxes_used=1, annual_limit=3,
+        )
+
+    def _supply_chain() -> SupplyChainEvidence:
+        """通过供应链三件套校验的取证材料（PRD 12.4）。"""
+        return SupplyChainEvidence(
+            lock_valid=True, sbom_valid=True, signature_valid=True,
+            lock_hash="lh", sbom_hash="sh",
         )
 
     def _evidence() -> LaunchEvidence:
@@ -888,6 +896,7 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_repro(), holdout=_holdout(),
+            supply_chain=_supply_chain(),
         )
         return d.verdict is Verdict.REJECT
 
@@ -899,6 +908,7 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_repro(), holdout=_holdout(),
+            supply_chain=_supply_chain(),
         )
         return d.verdict is Verdict.PASS
 
@@ -911,6 +921,7 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_repro(), holdout=_holdout(),
+            supply_chain=_supply_chain(),
         )
         return d.verdict is Verdict.BLOCKED
 
@@ -924,6 +935,7 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_repro(), holdout=_holdout(),
+            supply_chain=_supply_chain(),
         )
         return d.verdict is Verdict.BLOCKED
 
