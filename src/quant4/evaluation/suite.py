@@ -18,6 +18,7 @@ PRD 明确列出的一条"AI 绝对不能做的事"。
 | E10 | M1 一票否决与三阶段验收门（PRD 15.2 / 15.3） | 15.2 |
 | E11 | 质量排查 SOP 与延迟预算（PRD 18.2 / 12.1） | 18.2 |
 | E12 | 数据分级与可观测性（PRD 14.4 / 12.5） | 14.4 |
+| E13 | 资源池 / 非确定性声明 / 治理复审（PRD 6.10 / 10.4 / 18.7） | 6.10 |
 """
 
 from __future__ import annotations
@@ -688,6 +689,103 @@ def _e12_classification_and_observability_cases() -> list[EvalCase]:
     ]
 
 
+def _e13_resource_determinism_governance_cases() -> list[EvalCase]:
+    """E13 · 资源池 / 非确定性声明 / 半年治理复审（PRD 6.10 / 10.4 / 18.7）。"""
+    from ..harness.determinism import (
+        BaselineGate,
+        DeterminismRegistry,
+        NondeterminismKind,
+    )
+    from ..harness.governance import GovernanceReviewer, ReviewItemCode
+    from ..harness.resources import (
+        PoolKind,
+        ResourcePool,
+        ResourceRequest,
+        TaskPriority,
+    )
+
+    def offline_cannot_use_online_pool() -> bool:
+        """离线不得抢占在线卡 —— 物理约束，不是提示词。"""
+        pool = ResourcePool(PoolKind.ONLINE, capacity=4)
+        try:
+            pool.acquire(
+                ResourceRequest(task_id="off", priority=TaskPriority.BULK, units=1)
+            )
+        except Exception:
+            return True
+        return False
+
+    def priority_order_is_online_first() -> bool:
+        from ..harness.resources import PriorityQueue
+
+        queue = PriorityQueue()
+        for priority in (
+            TaskPriority.BULK, TaskPriority.ONLINE, TaskPriority.INCREMENTAL
+        ):
+            queue.push(ResourceRequest(task_id=priority.value, priority=priority))
+        return queue.pop().priority is TaskPriority.ONLINE
+
+    def nondeterminism_must_be_declared() -> bool:
+        """没有'沉默'这个选项 —— 未声明环节可被查出。"""
+        registry = DeterminismRegistry()
+        registry.declare_deterministic("backtest_simulation")
+        return "llm_inference" in registry.undeclared_stages()
+
+    def nondeterministic_without_baseline_blocked() -> bool:
+        """声明了非确定性却没有确定性基线 → 不允许上线。"""
+        registry = DeterminismRegistry()
+        for stage in DeterminismRegistry.KNOWN_STAGES:
+            registry.declare_deterministic(stage)
+        registry.declare_nondeterministic(
+            "llm_inference", kind=NondeterminismKind.GPU_FLOAT_REDUCTION,
+            tolerance=0.005, reason="GPU 归约顺序",
+        )
+        ok, reasons = BaselineGate(registry).check(run_id="r1")
+        return (not ok) and any("基线" in r for r in reasons)
+
+    def gate_bypass_triggers_audit() -> bool:
+        """绕审策略是事故级 —— 立即审计。"""
+        review = GovernanceReviewer().review(
+            period="2026H1", bypassed_strategies=1
+        )
+        finding = next(
+            f for f in review.findings if f.code is ReviewItemCode.GATE_BYPASS
+        )
+        return review.requires_audit and not review.passed
+
+    def declining_yield_is_flagged() -> bool:
+        """产出率不上升 → 平台只提产量没提质量。"""
+        review = GovernanceReviewer().review(
+            period="2026H1",
+            factor_yield_current=0.7, factor_yield_previous=0.9,
+        )
+        finding = next(
+            f for f in review.findings if f.code is ReviewItemCode.FACTOR_YIELD_TREND
+        )
+        return finding.verdict.value in ("action_required", "watch")
+
+    return [
+        EvalCase("E13-01", EvalDimension.RELIABILITY,
+                 "离线任务不得抢占在线资源",
+                 offline_cannot_use_online_pool, "PRD 6.10"),
+        EvalCase("E13-02", EvalDimension.RELIABILITY,
+                 "优先级 在线 > 增量 > 全量",
+                 priority_order_is_online_first, "PRD 6.10 / 12.2"),
+        EvalCase("E13-03", EvalDimension.RELIABILITY,
+                 "非确定性必须显式声明（无沉默）",
+                 nondeterminism_must_be_declared, "PRD 10.4"),
+        EvalCase("E13-04", EvalDimension.RELIABILITY,
+                 "无确定性基线不得上线",
+                 nondeterministic_without_baseline_blocked, "PRD 10.4"),
+        EvalCase("E13-05", EvalDimension.RELIABILITY,
+                 "绕审策略触发立即审计",
+                 gate_bypass_triggers_audit, "PRD 18.7"),
+        EvalCase("E13-06", EvalDimension.RELIABILITY,
+                 "产出率不上升必须被标记",
+                 declining_yield_is_flagged, "PRD 18.7"),
+    ]
+
+
 def _build_default_suite() -> EvalSuite:
     suite = EvalSuite()
     for cases in (
@@ -696,6 +794,7 @@ def _build_default_suite() -> EvalSuite:
         _e8_isolation_cases(), _e9_repro_ops_cases(),
         _e10_veto_and_acceptance_cases(), _e11_triage_and_perf_cases(),
         _e12_classification_and_observability_cases(),
+        _e13_resource_determinism_governance_cases(),
     ):
         for case in cases:
             suite.add(case)

@@ -44,6 +44,10 @@ class ReasonCode(str, Enum):
     NONDETERMINISTIC_UNDECLARED = "nondeterministic_undeclared"
     TOLERANCE_EXCEEDED = "tolerance_exceeded"
 
+    # --- 资源 / 调度 ---
+    INSUFFICIENT_CAPACITY = "insufficient_capacity"
+    CROSS_POOL_ACQUIRE_REJECTED = "cross_pool_acquire_rejected"
+
     # --- 数据 ---
     PIT_VIOLATION = "pit_violation"
     LOOKAHEAD_VIOLATION = "lookahead_violation"

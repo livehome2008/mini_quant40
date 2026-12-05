@@ -56,6 +56,13 @@ from .classification import (
     ClassificationVerdict,
     DataClassifier,
 )
+from .determinism import (
+    BaselineGate,
+    DeterministicBaseline,
+    DeterminismRegistry,
+    NondeterminismDeclaration,
+    NondeterminismKind,
+)
 from .diagnosis import (
     STEP_ORDER,
     UNATTRIBUTABLE,
@@ -103,6 +110,13 @@ from .metrics import (
     MetricValue,
     MetricsReport,
 )
+from .governance import (
+    GovernanceReview,
+    GovernanceReviewer,
+    ReviewFinding,
+    ReviewItemCode,
+    ReviewVerdict,
+)
 from .observability import (
     SPAN_FORBIDDEN_KEYS,
     AgentStats,
@@ -111,6 +125,17 @@ from .observability import (
     ObservabilityReport,
     PermissionStats,
     ReproStats,
+)
+from .resources import (
+    ONLINE_BLOCKING_BUDGET_SECONDS,
+    BlockingLedger,
+    PoolKind,
+    PriorityQueue,
+    ResourceGrant,
+    ResourcePool,
+    ResourceRequest,
+    ResourceScheduler,
+    TaskPriority,
 )
 from .operations import (
     CAPACITY_STAGES,
@@ -375,4 +400,26 @@ __all__ = [
     "ReproStats",
     "PermissionStats",
     "SPAN_FORBIDDEN_KEYS",
+    # 离线资源池与优先级调度 (PRD 6.10 / 12.2)
+    "ResourceScheduler",
+    "ResourcePool",
+    "ResourceRequest",
+    "ResourceGrant",
+    "PriorityQueue",
+    "BlockingLedger",
+    "TaskPriority",
+    "PoolKind",
+    "ONLINE_BLOCKING_BUDGET_SECONDS",
+    # 非确定性声明与确定性基线 (PRD 10.4)
+    "DeterminismRegistry",
+    "NondeterminismDeclaration",
+    "NondeterminismKind",
+    "DeterministicBaseline",
+    "BaselineGate",
+    # 半年治理复审 (PRD 18.7)
+    "GovernanceReviewer",
+    "GovernanceReview",
+    "ReviewFinding",
+    "ReviewItemCode",
+    "ReviewVerdict",
 ]
