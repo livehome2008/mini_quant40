@@ -177,35 +177,103 @@ def _probe_trial_index_server_assigned() -> bool:
 def _probe_repro_bundle_in_pk() -> bool:
     """VETO-3：repro_bundle 五元组进回测结果主键。
 
-    **负向断言**：五元组任一项变化，指纹必须变。
+    ## 为什么原来的写法是假的
+
+    原探针只测了 ``ReproBundle.fingerprint_hash`` 自己 ——
+    即"哈希函数没坏"。
+
+    但 VETO-3 说的是「五元组**进回测结果主键**」，
+    真正的检验是：**换个数据快照，回测的 ``run_id`` 会不会变？**
+
+    前者是 ``ReproBundle`` 的内部性质，
+    后者才是 PRD 要的治理保证 ——
+    "换了快照的同配置回测"如果共用 ``run_id``，
+    历史回测的复现身份就丢了（PRD 15.2 第 3 项：
+    「否则历史回测全部不可上线」）。
+
+    所以本探针**真的去调 ``build_report``**，拿 ``run_id`` 比对。
+
+    ## 两层断言
+
+    1. **五元组任一项变化 → ``run_id`` 必须变**（负向断言）；
+    2. **工件自己携带 bundle，且 ``run_id`` 与 bundle 一致** ——
+       由 ``BacktestReport`` 的校验器强制（正向断言）。
     """
-    from ..harness.repro import ReproBundle
+    from ..agents.backtest_agent import BacktestAgent, BacktestConfig
+
+    agent = BacktestAgent()
+    config = BacktestConfig(
+        start_date="2020-01-01", end_date="2021-01-01", universe="A",
+        holding_period=5, cost_model_version="cmv1", calendar_version="cal1",
+        rebalance="M", benchmark="000300",
+    )
+    yearly = {"2020": {"return": -0.1}}
+    stress = {"2015": {"ret": -0.3}, "2018": {"ret": -0.2}}
+    capacity = {"1e8": 0.1, "5e8": 0.05}
+    raw = {"daily_returns": [0.01, 0.02, -0.01], "dates": ["d1", "d2", "d3"]}
 
     def make(**overrides) -> str:
-        payload = dict(
-            run_id="r1", code_sha="a" * 40, data_snapshot_id="s1",
-            config_hash="c1", env_digest="e1", random_seed=7,
-            cost_model_version="cmv1", risk_model_version="rmv1",
-            calendar_version="cal1", nondeterministic=False,
+        kwargs = dict(
+            tenant_id="t1", factor_id="f1", hypothesis_hash="H1",
+            trial_id="tr1", raw_result=raw, config=config,
+            yearly_metrics=yearly, stress_periods=stress,
+            capacity_curve=capacity, benchmark_comparison={},
+            code_sha="a" * 40, data_snapshot_id="s1",
+            env_digest="e1", random_seed=7,
         )
-        payload.update(overrides)
-        return ReproBundle(**payload).fingerprint_hash
+        kwargs.update(overrides)
+        return agent.build_report(**kwargs).run_id
 
     base = make()
-    # 负向断言：五元组每一项变化都必须改变指纹
+
+    # --- 负向断言：五元组每一项变化都必须改变 run_id ---
     for field, value in (
         ("code_sha", "b" * 40),
-        ("data_snapshot_id", "s2"),
-        ("config_hash", "c2"),
-        ("env_digest", "e2"),
+        ("data_snapshot_id", "s2"),      # ← 原来完全测不到的一项
+        ("env_digest", "e2"),            # ← 原来完全测不到的一项
         ("random_seed", 8),
-        ("cost_model_version", "cmv2"),
-        ("calendar_version", "cal2"),
+        ("code_sha", "b" * 40),
     ):
         if make(**{field: value}) == base:
             return False
-    # 正向断言：相同输入 → 相同指纹
-    return make() == base
+
+    # --- 换配置（含日历版本）也必须改变 run_id ---
+    other_config = BacktestConfig(
+        start_date="2020-01-01", end_date="2021-01-01", universe="B",
+        holding_period=5, cost_model_version="cmv1", calendar_version="XNYS",
+        rebalance="M", benchmark="000300",
+    )
+    if make(config=other_config) == base:
+        return False
+
+    # --- 正向断言：相同输入 → 相同 run_id（幂等） ---
+    if make() != base:
+        return False
+
+    # --- 工件必须携带 bundle，且与 run_id 一致 ---
+    report = agent.build_report(
+        tenant_id="t1", factor_id="f1", hypothesis_hash="H1",
+        trial_id="tr1", raw_result=raw, config=config,
+        yearly_metrics=yearly, stress_periods=stress,
+        capacity_curve=capacity, benchmark_comparison={},
+        code_sha="a" * 40, data_snapshot_id="s1",
+        env_digest="e1", random_seed=7,
+    )
+    if report.repro_bundle is None:
+        return False
+    # 工件的校验器已经强制 run_id == f(bundle)，
+    # 这里再显式确认一次 —— 双保险，防止校验器被绕过。
+    from ..common.hashing import stable_id
+
+    expected = stable_id(
+        "run",
+        {
+            "factor": report.factor_id,
+            "hyp": report.hypothesis_hash,
+            "repro": report.repro_bundle.fingerprint_hash,
+        },
+    )
+    return report.run_id == expected
 
 
 def _probe_four_domain_deploy_isolation() -> bool:

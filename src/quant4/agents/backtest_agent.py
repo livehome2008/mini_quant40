@@ -22,6 +22,7 @@ from typing import Any, Sequence
 from ..common.hashing import hash_obj, stable_id
 from ..domain.base import Artifact
 from ..errors import ReasonCode, ValidationError
+from ..harness.repro import ReproBundle
 from .artifacts import BacktestReport
 from .base import BaseAgent, Task, TraceSpan
 
@@ -266,6 +267,41 @@ class BacktestAgent(BaseAgent):
         return hash_obj({**config.to_dict(), "cost_model": self.cost_model.fingerprint()})
 
     # ------------------------------------------------------------------
+    def build_repro_bundle(
+        self,
+        *,
+        run_id_seed: str,
+        code_sha: str,
+        data_snapshot_id: str,
+        config: BacktestConfig,
+        env_digest: str,
+        random_seed: int,
+        risk_model_version: str = "rmv1",
+    ) -> ReproBundle:
+        """构造复现五元组 + 第六元（PRD 10.1）。
+
+        **这是 `run_id` 的唯一输入源** ——
+        五元组任一项变化，`run_id` 必须跟着变。
+        否则"换了数据快照的同配置回测"会和原来共用 `run_id`，
+        历史回测的复现身份就丢了（M1 一票否决第 3 项）。
+
+        ``config_hash`` 与 ``cost_model_version`` 取自
+        :class:`BacktestConfig` 与成本模型自身 ——
+        它们不该由调用方另填，否则两处会不一致。
+        """
+        return ReproBundle(
+            run_id=run_id_seed,
+            code_sha=code_sha,
+            data_snapshot_id=data_snapshot_id,
+            config_hash=self.config_hash(config),
+            env_digest=env_digest,
+            random_seed=random_seed,
+            cost_model_version=self.cost_model.version,
+            risk_model_version=risk_model_version,
+            calendar_version=config.calendar_version,
+        )
+
+    # ------------------------------------------------------------------
     def build_report(
         self,
         *,
@@ -279,8 +315,24 @@ class BacktestAgent(BaseAgent):
         stress_periods: dict[str, dict[str, float]],
         capacity_curve: dict[str, float],
         benchmark_comparison: dict[str, float],
+        code_sha: str = "",
+        data_snapshot_id: str = "",
+        env_digest: str = "",
+        random_seed: int = 42,
+        risk_model_version: str = "rmv1",
+        repro_bundle: ReproBundle | None = None,
     ) -> BacktestReport:
-        """构造回测报告 —— 必须含"不好看的部分"。"""
+        """构造回测报告 —— 必须含"不好看的部分"。
+
+        **复现五元组必须进 `run_id`**（M1 一票否决第 3 项）。
+
+        五元组（PRD 10.1）+ 第六元：
+        代码 / 数据快照 / 配置 / 环境镜像 / 种子，
+        再加成本模型版本、风险模型版本、日历版本。
+
+        可以显式传 ``repro_bundle``（推荐 —— 调用方已经算好的场景），
+        也可以传五元组的各个分量让本方法构造。
+        """
         from ..common.utils import mean, stdev
 
         daily = raw_result.get("daily_returns", [])
@@ -326,20 +378,39 @@ class BacktestAgent(BaseAgent):
             capacity_inflection = capacity_curve[worst_cap_key]
         turnover_peak = max(turnover) if turnover else 0.0
 
+        # --- 复现五元组（M1 一票否决第 3 项） ---
+        #
+        # 五元组是 run_id 的**唯一**复现输入源。
+        # 原来这里只有 因子 + 假设 + 配置 —— 缺了数据快照和镜像，
+        # 于是"换了数据快照的同配置回测"会和原来共用同一个 run_id，
+        # 历史回测的复现身份丢失（PRD 15.2 第 3 项）。
+        bundle = repro_bundle or self.build_repro_bundle(
+            run_id_seed=f"{factor_id}:{trial_id}",
+            code_sha=code_sha,
+            data_snapshot_id=data_snapshot_id,
+            config=config,
+            env_digest=env_digest,
+            random_seed=random_seed,
+            risk_model_version=risk_model_version,
+        )
+
         return BacktestReport(
             tenant_id=tenant_id,
             # run_id 必须覆盖假设哈希 —— M1 一票否决第 1 项：
             # "hypothesis_hash 进回测结果主键链"，否则两套不同假设下的
             # 同因子同配置回测会共用同一个 run_id，"当时那份假设是哪份"
             # 就再也追不回来了（HARKing 检测永久失效）。
+            #
+            # 同时必须覆盖**复现五元组** —— M1 一票否决第 3 项。
             run_id=stable_id(
                 "run",
                 {
                     "factor": factor_id,
                     "hyp": hypothesis_hash,
-                    "cfg": self.config_hash(config),
+                    "repro": bundle.fingerprint_hash,
                 },
             ),
+            repro_bundle=bundle,
             factor_id=factor_id,
             hypothesis_hash=hypothesis_hash,
             trial_id=trial_id,
@@ -381,6 +452,15 @@ class BacktestAgent(BaseAgent):
             stress_periods=task.payload.get("stress_periods", {}),
             capacity_curve=task.payload.get("capacity_curve", {}),
             benchmark_comparison=task.payload.get("benchmark_comparison", {}),
+            # 复现五元组（M1 一票否决第 3 项）——
+            # 这些值必须来自**执行上下文**，而不是留空默认值：
+            # 留空的话，"没接快照"和"用了快照 s1"会得到同一个 run_id，
+            # 那正是这一项要防的事。
+            code_sha=task.payload.get("code_sha", ""),
+            data_snapshot_id=task.payload.get("data_snapshot_id", ""),
+            env_digest=task.payload.get("env_digest", ""),
+            random_seed=int(task.payload.get("random_seed", 42)),
+            risk_model_version=task.payload.get("risk_model_version", "rmv1"),
         )
         self._record_span(spans, self._span("backtest", runs=1, ok=True))
         return report

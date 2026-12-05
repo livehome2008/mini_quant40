@@ -10,7 +10,9 @@ from typing import Any
 from pydantic import Field, field_validator, model_validator
 
 from ..common.enums import DataClassification
+from ..common.hashing import stable_id
 from ..domain.base import Artifact
+from ..harness.repro import ReproBundle
 
 __all__ = [
     "DataSnapshot",
@@ -178,6 +180,24 @@ class BacktestReport(Artifact):
     """回测报告（PRD 5.3 输出工件①）。
 
     **必须输出"不好看的部分"**：最差年度、最大回撤区间、容量拐点、换手峰值。
+
+    ## 复现五元组必须在工件里（M1 一票否决第 3 项）
+
+    PRD 15.2 第 3 项：「repro_bundle 五元组进回测结果主键
+    （否则历史回测全部不可上线）」。
+
+    五元组（PRD 10.1）+ 第六元：
+    ``code_sha`` / ``data_snapshot_id`` / ``config_hash`` / ``env_digest`` /
+    ``random_seed`` / ``cost_model_version`` / ``risk_model_version`` /
+    ``calendar_version``。
+
+    **它们不只是元数据，必须参与 `run_id` 的派生** ——
+    否则"换了数据快照的同配置回测"会和原来共用一个 `run_id`，
+    历史回测的复现身份就丢了。
+
+    所以这里用 :class:`ReproBundle` 单一真源：
+    工件持有 bundle，``run_id`` 由 bundle 指纹派生，
+    不再各算各的。
     """
 
     run_id: str
@@ -197,6 +217,8 @@ class BacktestReport(Artifact):
     turnover_peak: float | None = None
     benchmark_comparison: dict[str, float] = Field(default_factory=dict)
     daily_returns: list[float] = Field(default_factory=list)
+    #: 复现五元组 + 第六元（M1 一票否决第 3 项）
+    repro_bundle: ReproBundle | None = None
 
     @model_validator(mode="after")
     def _check_unfavorable_output(self) -> "BacktestReport":
@@ -212,6 +234,38 @@ class BacktestReport(Artifact):
             raise ValueError("必须输出分年度指标")
         if len(self.stress_periods) < 2:
             raise ValueError("必须输出至少 2 段压力区间")
+        return self
+
+    @model_validator(mode="after")
+    def _check_repro_bundle_in_primary_key(self) -> "BacktestReport":
+        """**`run_id` 必须由复现五元组派生**（M1 一票否决第 3 项）。
+
+        这里做的是**真断言**：
+        拿工件自己的 bundle 重新算一遍指纹，
+        看它是不是 `run_id` 的组成部分。
+
+        如果 `run_id` 是"因子+假设+配置"算出来的
+        （没含快照和镜像），这个校验就会失败 ——
+        这正是原来那个假探针测不到的地方。
+        """
+        if self.repro_bundle is None:
+            raise ValueError(
+                "回测报告必须携带复现五元组（M1 一票否决第 3 项）"
+            )
+        # run_id 的结构：run-<hash>，hash 由 bundle 指纹 + 因子 + 假设派生
+        expected = stable_id(
+            "run",
+            {
+                "factor": self.factor_id,
+                "hyp": self.hypothesis_hash,
+                "repro": self.repro_bundle.fingerprint_hash,
+            },
+        )
+        if self.run_id != expected:
+            raise ValueError(
+                f"run_id {self.run_id} 与复现五元组不一致（应为 {expected}）—— "
+                "复现五元组必须进回测结果主键（M1 一票否决第 3 项）"
+            )
         return self
 
 

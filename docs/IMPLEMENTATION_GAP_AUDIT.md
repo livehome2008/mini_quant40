@@ -380,6 +380,106 @@ PRD 要求"矛盾时必须显式记录双方证据，不允许'综合一下'"。
 
 ---
 
+## 六·二、第二轮审计（2026-12-05）：验收探针自身是假的
+
+前一轮（1–8 项）修完的是**被审计对象**。
+第二轮换个角度：**审计工具本身对不对？**
+
+### 6.2.1 VETO-3 名不副实 —— 探针测错了对象 ⚠️ 已修复
+
+**PRD 15.2 第 3 项**：「repro_bundle 五元组进回测结果主键
+（否则历史回测全部不可上线）」
+
+**修复前的实际实现**：
+
+```python
+# src/quant4/agents/backtest_agent.py
+run_id=stable_id("run", {
+    "factor": factor_id,
+    "hyp": hypothesis_hash,
+    "cfg": self.config_hash(config),   # ← 只有因子/假设/配置
+})
+```
+
+`run_id` 缺 `data_snapshot_id` 和 `env_digest` ——
+**五元组里的两个核心项没进主键**。
+
+后果是具体的：同因子、同假设、同配置，但**换了数据快照**或
+**换了容器镜像**的两次回测，会得到**同一个 `run_id`**。
+这正是 PRD 说"历史回测全部不可上线"的情形。
+
+`BacktestAgent` 里 `snapshot_id` 只出现在**第 10 行的 docstring** ——
+代码里从来没接过这个参数。
+
+**更严重的是：这个缺陷的验收探针是假的。**
+
+```python
+# 修复前的 _probe_repro_bundle_in_pk
+base = make()
+for field, value in (("code_sha",...), ("data_snapshot_id","s2"), ...):
+    if make(**{field: value}) == base:
+        return False
+```
+
+它只测了 `ReproBundle.fingerprint_hash` 自己 ——
+**验证的是"哈希函数没坏"，不是"bundle 进了 run_id"**。
+
+于是 **8 项一票否决探针全绿**，而第 3 项**从未被测到**。
+
+这正是本项目最初要消灭的「自证取代取证」，
+只不过这次藏在**验收器自己**里。
+
+对比 VETO-1（`hypothesis_hash`）的探针就是对的 ——
+它真的去调 `build_report` 比 `run_id` 变没变。
+
+**修复**：
+
+| 位置 | 改动 |
+|---|---|
+| `agents/artifacts.py` | `BacktestReport` 持有 `repro_bundle`；新增校验器 `_check_repro_bundle_in_primary_key` —— **重算指纹比对 `run_id`**，不一致直接拒收；缺 bundle 也拒收 |
+| `agents/backtest_agent.py` | 新增 `build_repro_bundle()`；`run_id` 改为由 `bundle.fingerprint_hash` 派生；`config_hash` / `cost_model_version` / `calendar_version` 由本方法自算，不让调用方另填（避免两处不一致）；`_run` 从 task payload 取五元组 |
+| `harness/acceptance.py` | 重写 `_probe_repro_bundle_in_pk` —— **真的调 `build_report`**，逐项变化比对 `run_id` |
+| `tests/test_phase29_veto3_repro_pk.py` | 17 条新测试，含**元测试**：把判定对象换成"坏实现"（`run_id` 不含快照/镜像），验证缺陷确实存在 |
+
+### 6.2.2 尚未修复：VETO-4「四域在部署层隔离」
+
+PRD 15.2 第 4 项要求「四域在**部署层**隔离
+（网络策略可验证，不是配置开关）」。
+
+**现状**：代码里只有 `Domain` 枚举 + `ISOLATION_MATRIX` 权限矩阵常量 ——
+**没有部署层网络策略的可验证表示**。
+现有探针测的是矩阵常量，不是部署形态。
+
+> **2026-12-05 决策**：采用「**可机器验证的部署清单 + 断言**」方案 ——
+> 用数据表达部署拓扑（哪些域在哪台主机 / 哪个网络段），
+> 让探针真的检查它，而不是靠配置开关自证。
+> 本轮未实施（用户选择"只修 VETO-3"），列为下一轮 P0。
+
+### 6.2.3 尚未修复：9.4「权限快照 diff」
+
+PRD 9.4 要求「每周对比权限配置，新增高危授权（生产域/大额度）必须二次确认」。
+
+**现状**：`harness/permission.py` 里**没有**快照 diff 机制。
+属于**能力缺失**（不是探针假），列为 P1。
+
+### 6.2.4 本轮的通用教训
+
+**验收器必须能被"验收器自己"验收。**
+
+一个探针如果只测了被测系统的**内部组件**，
+而没测**组件与真实调用路径的连接**，那它就是自证的。
+
+可复用的自检手法（已落地在 `tests/test_phase29_*.py`）：
+
+1. **先实现正确版本**，确认探针绿；
+2. **故意把实现改坏**（比如让 `run_id` 少算一项）；
+3. **确认探针变红** —— 这是探针有效性的证明；
+4. 恢复正确实现，确认探针重新变绿。
+
+只有第 3 步做了，才算真的测到了东西。
+
+---
+
 ## 七、附：本审计方法的一个说明
 
 审计里刻意区分了两件事：
