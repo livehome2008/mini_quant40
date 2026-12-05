@@ -47,6 +47,15 @@ from .base import (
     TraceSpan,
 )
 from .compliance_agent import ComplianceAgent, ComplianceRule
+from .compliance_patterns import (
+    DetectionHit,
+    OrderEvent,
+    PatternDetector,
+    PatternThresholds,
+    RelatedAccountMap,
+    Severity,
+    ViolationPattern,
+)
 from .data_agent import MISSING, DataAgent, DataRequest, DataSource
 from .execution_agent import ExecutionAgent, build_order_spec
 from .factor_agent import (
@@ -97,6 +106,15 @@ __all__ = [
     "ALERT_LEVELS",
     "MONITORED_METRICS",
     "ComplianceAgent",
+    "ComplianceRule",
+    # 六类违规模式检测（PRD 5.6）
+    "PatternDetector",
+    "PatternThresholds",
+    "ViolationPattern",
+    "Severity",
+    "OrderEvent",
+    "RelatedAccountMap",
+    "DetectionHit",
     "ComplianceRule",
     "PortfolioAgent",
     "PortfolioConstraints",

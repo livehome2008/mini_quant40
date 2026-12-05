@@ -376,3 +376,54 @@ class EvalSetRunner:
     @property
     def specs(self) -> dict[EvalSetCode, EvalSetSpec]:
         return dict(self._specs)
+
+
+# ======================================================================
+# E6 合规集构造（PRD 15.1 · 100 条 · 召回 100%）
+# ======================================================================
+def build_e6_gold_cases(
+    seed: int = 20240315,
+) -> list[GoldCase]:
+    """把 E6 合规样本转成标准金标格式。
+
+    ``expected=True`` 表示"这条应该被标记为违规"，
+    ``expected=False`` 表示"这条是正常交易，不应被标记"。
+
+    **召回 100% 的口径** —— 违规样本必须全部被标记；
+    正常样本被误标不影响召回（PRD 5.6"宁可误报"），
+    但会被计入误杀率供审计。
+    """
+    from .compliance_e6 import build_e6_samples
+    from ..agents.compliance_patterns import PatternDetector, RelatedAccountMap
+
+    related = RelatedAccountMap(
+        groups={
+            "acct-a": frozenset({"acct-b"}),
+            "acct-b": frozenset({"acct-a"}),
+            "acct-c": frozenset({"acct-d"}),
+            "acct-d": frozenset({"acct-c"}),
+        },
+        source="crm:synthetic-e6",
+    )
+    detector = PatternDetector(related_accounts=related)
+
+    cases: list[GoldCase] = []
+    for sample in build_e6_samples(seed):
+        hits = detector.detect(sample.events)
+        detected = bool(hits)
+        cases.append(GoldCase(
+            case_id=sample.sample_id,
+            expected=not sample.is_normal,
+            actual=detected,
+            category=",".join(sorted(p.value for p in sample.expected)) or "normal",
+            note=sample.provenance,
+        ))
+    return cases
+
+
+def evaluate_e6(seed: int = 20240315) -> EvalSetResult:
+    """跑 E6 合规集并按 PRD 达标线判定。"""
+    runner = EvalSetRunner()
+    return runner.evaluate(
+        EvalSetCode.E6_COMPLIANCE, build_e6_gold_cases(seed)
+    )

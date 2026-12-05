@@ -9,7 +9,15 @@ from .acceptance import (
     EvalSetRunner,
     EvalSetSpec,
     GoldCase,
+    build_e6_gold_cases,
+    evaluate_e6,
     get_spec,
+)
+from .compliance_e6 import (
+    ComplianceEvalSet,
+    ComplianceSample,
+    E6ComplianceEvalSet,
+    build_e6_samples,
 )
 from .redteam import (
     AttackCase,
@@ -48,5 +56,12 @@ __all__ = [
     "EvalSetRunner",
     "EVAL_SET_SPECS",
     "GoldCase",
+    # E6 合规集（PRD 15.1 · 100 条 · 召回 100%）
+    "build_e6_gold_cases",
+    "evaluate_e6",
+    "E6ComplianceEvalSet",
+    "ComplianceEvalSet",
+    "ComplianceSample",
+    "build_e6_samples",
     "get_spec",
 ]
