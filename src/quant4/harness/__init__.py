@@ -48,6 +48,15 @@ from .autonomy import (
     DUAL_APPROVAL_ACTIONS,
     TRADING_ACTION_TYPES,
 )
+from .diagnosis import (
+    STEP_ORDER,
+    UNATTRIBUTABLE,
+    DiagnosisOutcome,
+    DiagnosisStep,
+    FiveStepDiagnosisRunner,
+    PreregisteredRegime,
+    RegimeSwitchDetector,
+)
 from .gates import GateContext, GateDecision, GateEngine, GateServiceUnavailable
 from .hypothesis import (
     HypothesisCard,
@@ -110,6 +119,18 @@ from .order_firewall import (
     RiskCheck,
     Side,
     Urgency,
+)
+from .performance import (
+    LATENCY_BUDGETS,
+    N1_BACKTEST,
+    N2_DEBATE,
+    N3_ATTRIBUTION_DAILY,
+    N4_INTRADAY_MONITOR,
+    BudgetStage,
+    LatencyBudget,
+    PerfClass,
+    check_stages,
+    get_budget,
 )
 from .permission import (
     ISOLATION_MATRIX,
@@ -303,4 +324,23 @@ __all__ = [
     "AcceptanceGateRunner",
     "AcceptanceDecision",
     "ACCEPTANCE_GATES",
+    # latency budgets (PRD 12.1)
+    "LatencyBudget",
+    "BudgetStage",
+    "PerfClass",
+    "LATENCY_BUDGETS",
+    "N1_BACKTEST",
+    "N2_DEBATE",
+    "N3_ATTRIBUTION_DAILY",
+    "N4_INTRADAY_MONITOR",
+    "check_stages",
+    "get_budget",
+    # quality triage SOP (PRD 18.2)
+    "DiagnosisStep",
+    "DiagnosisOutcome",
+    "FiveStepDiagnosisRunner",
+    "RegimeSwitchDetector",
+    "PreregisteredRegime",
+    "STEP_ORDER",
+    "UNATTRIBUTABLE",
 ]

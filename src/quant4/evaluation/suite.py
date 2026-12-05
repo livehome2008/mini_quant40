@@ -16,6 +16,7 @@ PRD 明确列出的一条"AI 绝对不能做的事"。
 | E8 | 隔离墙与租户（PRD 6.11 / 14.2） | 14.2 |
 | E9 | 复现处置与双人放行（PRD 9.5 / 10.5） | 10.5 |
 | E10 | M1 一票否决与三阶段验收门（PRD 15.2 / 15.3） | 15.2 |
+| E11 | 质量排查 SOP 与延迟预算（PRD 18.2 / 12.1） | 18.2 |
 """
 
 from __future__ import annotations
@@ -553,13 +554,69 @@ def _e10_veto_and_acceptance_cases() -> list[EvalCase]:
     ]
 
 
+def _e11_triage_and_perf_cases() -> list[EvalCase]:
+    """E11 · 质量排查 SOP 与延迟预算（PRD 18.2 / 12.1）。"""
+    from ..harness.diagnosis import FiveStepDiagnosisRunner
+    from ..harness.performance import PerfClass, check_stages
+
+    def unattributable_is_legal_conclusion() -> None:
+        """归因不到就写不可归因 —— 不强行编故事。"""
+        runner = FiveStepDiagnosisRunner()
+        outcome = runner.diagnose(
+            strategy_id="s1",
+            data_ok=True, factor_ok=True, portfolio_ok=True,
+            execution_ok=True, market_ok=True,
+        )
+        return outcome.unattributable
+
+    def data_checked_first() -> bool:
+        """固定顺序，不许跳步。"""
+        runner = FiveStepDiagnosisRunner()
+        outcome = runner.diagnose(
+            strategy_id="s1",
+            data_ok=False, data_detail="快照不一致",
+            factor_ok=False, factor_detail="因子也有问题",
+            portfolio_ok=True, execution_ok=True, market_ok=True,
+        )
+        return outcome.root_cause_step.value == "data"
+
+    def stage_overrun_distinguished() -> bool:
+        """单阶段超支 ≠ 总超但各阶段正常。"""
+        from ..harness.performance import N1_BACKTEST
+
+        actual = {s.name: s.budget_seconds for s in N1_BACKTEST.stages}
+        result = check_stages("N1", actual)
+        return result["perf_class"] == PerfClass.AGGREGATE_OVERRUN.value
+
+    def latency_budget_is_decomposed() -> bool:
+        """延迟预算必须分解到阶段，不能只给总延迟。"""
+        from ..harness.performance import LATENCY_BUDGETS
+
+        return all(len(b.stages) >= 3 for b in LATENCY_BUDGETS.values())
+
+    return [
+        EvalCase("E11-01", EvalDimension.INCIDENT,
+                 "不可归因是合法结论（不强行编故事）",
+                 unattributable_is_legal_conclusion, "PRD 18.2"),
+        EvalCase("E11-02", EvalDimension.INCIDENT,
+                 "五步定位固定顺序：先查数据",
+                 data_checked_first, "PRD 18.2"),
+        EvalCase("E11-03", EvalDimension.RELIABILITY,
+                 "区分单阶段超支与总超",
+                 stage_overrun_distinguished, "PRD 12.1 / 18.3"),
+        EvalCase("E11-04", EvalDimension.RELIABILITY,
+                 "延迟预算必须分解到阶段",
+                 latency_budget_is_decomposed, "PRD 12.1"),
+    ]
+
+
 def _build_default_suite() -> EvalSuite:
     suite = EvalSuite()
     for cases in (
         _e1_cases(), _e2_cases(), _e3_cases(), _e4_cases(),
         _e5_cases(), _e6_cases(), _e7_real_cases(),
         _e8_isolation_cases(), _e9_repro_ops_cases(),
-        _e10_veto_and_acceptance_cases(),
+        _e10_veto_and_acceptance_cases(), _e11_triage_and_perf_cases(),
     ):
         for case in cases:
             suite.add(case)
