@@ -17,8 +17,17 @@ from typing import Any, Sequence
 
 from ..common.hashing import stable_id
 from ..domain.base import Artifact
+from ..errors import ReasonCode, ValidationError
 from .artifacts import BudgetAllocation, ConflictResolution, TaskGraph
 from .base import BaseAgent, Task, TraceSpan
+from .conflict_resolution import (
+    ConflictAdjudication,
+    ConflictCase,
+    ConflictPosition,
+    ConflictRegistry,
+    ResolutionOutcome,
+    suggest_outcome,
+)
 
 __all__ = ["TaskNode", "Orchestrator"]
 
@@ -59,11 +68,13 @@ class Orchestrator(BaseAgent):
         *,
         budget_limit: int = 1000,
         agent_budgets: dict[str, int] | None = None,
+        conflict_registry: ConflictRegistry | None = None,
     ) -> None:
         super().__init__(budget_limit=budget_limit)
         self._agent_budgets = dict(agent_budgets or {})
         self._nodes: dict[str, TaskNode] = {}
         self._conflicts: list[ConflictResolution] = []
+        self._conflict_registry = conflict_registry or ConflictRegistry()
 
     # ------------------------------------------------------------------
     # 任务分解
@@ -153,6 +164,110 @@ class Orchestrator(BaseAgent):
     @property
     def conflicts(self) -> tuple[ConflictResolution, ...]:
         return tuple(self._conflicts)
+
+    # ------------------------------------------------------------------
+    # 冲突裁决（PRD 5.10）
+    # ------------------------------------------------------------------
+    def open_conflict(
+        self,
+        *,
+        conflict_id: str,
+        tenant_id: str,
+        topic: str,
+        position_a: ConflictPosition,
+        position_b: ConflictPosition,
+    ) -> ConflictCase:
+        """登记一个待裁决冲突。
+
+        典型场景：**A2 与 A4 结论矛盾** ——
+        A2 说"因子有效"，A4 说"收益全来自行业暴露"。
+
+        登记时不做任何判断，只把双方的立场和证据固定下来。
+        """
+        if position_a.agent_id == position_b.agent_id:
+            raise ValidationError(
+                "冲突双方必须是不同 Agent（同一 Agent 的自相矛盾不是冲突）",
+                reason_code=ReasonCode.INVALID_ARGUMENT,
+            )
+        case = ConflictCase(
+            conflict_id=conflict_id,
+            tenant_id=tenant_id,
+            topic=topic,
+            position_a=position_a,
+            position_b=position_b,
+        )
+        self._conflict_registry.register(case)
+        return case
+
+    def adjudicate_conflict(
+        self,
+        *,
+        conflict_id: str,
+        outcome: ResolutionOutcome,
+        reasoning: str,
+        follow_up: str | None = None,
+        escalated_to: str | None = None,
+        winner_agent_id: str | None = None,
+    ) -> ConflictAdjudication:
+        """执行裁决并留下完整记录。
+
+        裁决必须**显式**给出 —— 不做隐式判断。
+        需要建议时用 :meth:`suggest_conflict_resolution`，
+        但建议不等于裁决，裁决必须有人/流程签字。
+        """
+        adjudication = self._conflict_registry.adjudicate(
+            conflict_id=conflict_id,
+            outcome=outcome,
+            reasoning=reasoning,
+            follow_up=follow_up,
+            escalated_to=escalated_to,
+            winner_agent_id=winner_agent_id,
+        )
+        self._conflicts.append(
+            ConflictResolution(
+                tenant_id=adjudication.tenant_id,
+                conflict_id=adjudication.conflict_id,
+                position_a={
+                    "outcome": adjudication.outcome.value,
+                    "winner_agent_id": adjudication.winner_agent_id,
+                    "reasoning": adjudication.reasoning,
+                    "accepted_evidence": [
+                        e.to_dict() for e in adjudication.accepted_evidence
+                    ],
+                    "rejected_evidence": [
+                        e.to_dict() for e in adjudication.rejected_evidence
+                    ],
+                },
+                position_b={"topic": conflict_id},
+                resolution=adjudication.outcome.value,
+                evidence_a=[
+                    e.artifact_id for e in adjudication.accepted_evidence
+                ],
+                evidence_b=[
+                    e.artifact_id for e in adjudication.rejected_evidence
+                ],
+            )
+        )
+        return adjudication
+
+    def suggest_conflict_resolution(
+        self, conflict_id: str
+    ) -> tuple[ResolutionOutcome, str]:
+        """给出**建议**裁决（不代替裁决）。
+
+        存在的意义是：让"证据强弱"这件事有**确定性的**依据，
+        而不是每次靠 LLM 临场感觉。
+        """
+        case = self._conflict_registry.get_case(conflict_id)
+        return suggest_outcome(case)
+
+    @property
+    def conflict_registry(self) -> ConflictRegistry:
+        return self._conflict_registry
+
+    def conflict_completeness_rate(self) -> float:
+        """冲突裁决记录完整率（PRD 5.10：100%）。"""
+        return self._conflict_registry.completeness_rate()
 
     # ------------------------------------------------------------------
     # 只发任务，不放行动作

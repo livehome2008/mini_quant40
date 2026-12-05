@@ -335,6 +335,9 @@ PRD 要求"矛盾时必须显式记录双方证据，不允许'综合一下'"。
 | 记忆三维隔离 | `harness/memory.py` | 租户 × 策略 × 会话（**已接 BaseAgent**） |
 | 供应链三件套 | `harness/supply_chain.py` | 锁 → SBOM → 签名（**已接发布链路**） |
 | 六类合规模式 | `agents/compliance_patterns.py` | 召回 100%（合成样本） |
+| A0 冲突裁决 | `agents/conflict_resolution.py` | 不折中 + 双方证据 100% 留痕 |
+| A5 偏离类指标 | `agents/deviation_metrics.py` | 四类指标齐全，零目标突破 P0 |
+| E3 过拟合集 | `evaluation/overfit_e3.py` | 80 条，召回 ≥90% / 误杀 ≤10%（多 seed 达标） |
 | 驳回库结构化 | `harness/rejection_library.py` | 差距 + 数值 + 下一步 |
 | 半年复盘五件事 | `harness/governance.py` | 18.7 全覆盖 |
 | 五步质量排查 | `harness/diagnosis.py` | 18.2 顺序强制 |
@@ -356,9 +359,14 @@ PRD 要求"矛盾时必须显式记录双方证据，不允许'综合一下'"。
 | **4** | 供应链校验接进发布链路（3.6） | 小 | 同上 | ✅ 完成 |
 | **5** | ~~补 ACCOUNT / INSTRUMENT / POSITION 数据模型（2.2）~~ | — | ~~M1 一票否决项~~ | ❌ **诊断错误**（见 2.2 修正） |
 | **5′** | STRATEGY 实体单一真源（2.2b） | 小 | `approved_quota` 不落库 → "额度多少"无解 | ✅ 完成 |
-| **6** | A8 算法切片（3.1）+ A5 偏离类指标（3.2） | 中 | 补齐 Agent 规格的显式要求 | ⬜ 待做 |
-| **7** | E3 扩到 80 条并实现召回/误杀统计（2.4） | 中 | 唯一能在无标注数据下逼近 PRD 规模的评测集 | ⬜ 待做 |
-| **8** | A0 真实冲突裁决路径（3.3） | 小 | | ⬜ 待做 |
+| **6** | A8 算法切片（3.1）+ A5 偏离类指标（3.2） | 中 | 补齐 Agent 规格的显式要求 | ✅ 完成 |
+| **7** | E3 扩到 80 条并实现召回/误杀统计（2.4） | 中 | 唯一能在无标注数据下逼近 PRD 规模的评测集 | ✅ 完成 |
+| **8** | A0 真实冲突裁决路径（3.3） | 小 | | ✅ 完成 |
+
+> **2026-12-05 第二轮**：1–8 项**全部完成**。
+> 本轮连带修掉一个**真实 bug**：PBO 的 OOS 排名方向写反了 ——
+> 一个 IS/OOS 完全一致的好因子算出 PBO=0.841，直接触发 fail-closed 误杀。
+> 详见 `src/quant4/overfit/detector.py` 的 `probability_of_backtest_overfitting`。
 
 ---
 

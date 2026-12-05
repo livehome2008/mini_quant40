@@ -47,13 +47,24 @@ from .base import (
     TraceSpan,
 )
 from .compliance_agent import ComplianceAgent, ComplianceRule
+from .conflict_resolution import (
+    EVIDENCE_WEIGHTS,
+    ConflictAdjudication,
+    ConflictCase,
+    ConflictEvidence,
+    ConflictPosition,
+    ConflictRegistry,
+    EvidenceType,
+    ResolutionOutcome,
+    suggest_outcome,
+)
 from .compliance_patterns import (
+    DEFAULT_THRESHOLDS,
     DetectionHit,
     OrderEvent,
     PatternDetector,
     PatternThresholds,
     RelatedAccountMap,
-    Severity,
     ViolationPattern,
 )
 from .data_agent import MISSING, DataAgent, DataRequest, DataSource
@@ -145,6 +156,16 @@ __all__ = [
     "DeviationObservation",
     "DeviationType",
     "DEVIATION_METRICS",
+    # A0 冲突裁决（PRD 5.10）
+    "ConflictAdjudication",
+    "ConflictCase",
+    "ConflictEvidence",
+    "ConflictPosition",
+    "ConflictRegistry",
+    "EvidenceType",
+    "ResolutionOutcome",
+    "EVIDENCE_WEIGHTS",
+    "suggest_outcome",
     "RetrievalAgent",
     "SimpleKeywordIndex",
     "Document",
