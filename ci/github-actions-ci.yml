@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖（锁文件 + 哈希强制校验）
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.lock --require-hashes
+
+      - name: 安装本包
+        run: pip install -e . --no-deps
+
+      - name: 单元测试
+        run: pytest -q --cov=quant4 --cov-report=term-missing
+
+      - name: 评测集（E1–E17）
+        run: python -c "import sys; sys.path.insert(0,'src'); from quant4.evaluation.suite import DEFAULT_SUITE; r=DEFAULT_SUITE.run(); f=[x for x in r if not x.passed]; print(f'评测 {len(r)-len(f)}/{len(r)}'); sys.exit(1 if f else 0)"
+
+      - name: M1 一票否决清单
+        run: python -c "import sys; sys.path.insert(0,'src'); from quant4.harness.acceptance import VetoChecker; r=VetoChecker().run(); d=r.to_dict(); print(f\"VETO {d['total'] - len(d['failed'])}/{d['total']}\"); sys.exit(0 if r.all_green else 1)"
+
+  # 供应链校验 —— PRD 12.4
+  # **独立 job**：它必须能在不跑测试的情况下单独失败，
+  # 否则"依赖锁"就只是个摆设文件。
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 依赖锁合规
+        run: python tools/verify_supply_chain.py lock
+
+      - name: 供应链策略合规（锁文件覆盖 / 无浮动版本 / SBOM 一致）
+        run: python tools/verify_supply_chain.py policy
+
+      - name: 生成 SBOM
+        run: python tools/verify_supply_chain.py sbom > sbom.json
+
+      - name: 上传 SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.json

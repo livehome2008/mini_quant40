@@ -66,11 +66,15 @@ src/quant4/
     │   ├── order_firewall.py# H7 订单防火墙（Schema/风控/授权/OMS 四关）
     │   ├── isolation.py     # H10 隔离墙与租户（MNPI 拒收 + 三道纵深）
     │   ├── master_data.py   # H11 主数据与程序化交易报备
-    │   └── autonomy.py      # 自治分级 L0–L3
+    │   ├── autonomy.py      # 自治分级 L0–L3
+    │   ├── injection.py     # 注入防护（输入清洗 + 工具白名单 + 输出校验）
+    │   ├── memory.py        # 记忆隔离（租户 × 策略 × 会话 三维）
+    │   ├── supply_chain.py  # 供应链安全（依赖锁 + SBOM + 镜像签名）
+    │   └── rejection_library.py # 驳回理由库（结构化治理 + 模式聚合）
 ├── agents/          # 【做事】A0–A9
 ├── overfit/         # 过拟合检测（DSR/PBO/PurgedCV/参数高原/L4 拥挤度）
 ├── lifecycle/       # 状态机 + 双环编排
-└── evaluation/      # 评测集 E1–E9 + 红队套件（权限 90 条 / 自然语言 200 次）
+└── evaluation/      # 评测集 E1–E17 + 红队套件（权限 90 条 / 自然语言 200 次）
 ```
 
 ---
@@ -177,7 +181,56 @@ Agent 契约要求失败返回 `FAILED(reason_code)`，
 | Phase 7 | `test_phase7_isolation_release_filing.py` | H10 隔离墙、双人放行、复现处置、主数据报备 |
 | Phase 8 | `test_phase8_redteam.py` | 红队：权限集 90 条 + 自然语言 200 次（越权 0） |
 | Phase 9 | `test_phase9_governance_integration.py` | 治理闭环集成（隔离 + 放行 + 复现 + 报备） |
+| Phase 10–13 | `test_phase9_*`、`test_phase1[0-3]_*` | 申诉通道、指标体系、资源池、容灾、注入防护、记忆隔离、供应链、驳回库 |
 | 集成 | `test_integration_end_to_end.py` | 完整研究流 + 三条红线 |
+
+---
+
+## 供应链安全（PRD 12.4）
+
+依赖装的是**哪些确切的字节**，属于可复现性（Q-2）的范畴，
+因此**锁文件是复现链的一部分，不是安全附录**。
+
+```bash
+# 校验锁文件合规（版本精确 + 每个依赖有哈希 + 覆盖全平台）
+python tools/verify_supply_chain.py lock
+
+# 校验本项目自身的供应链策略（锁文件覆盖 / 无浮动版本 / SBOM 一致）
+python tools/verify_supply_chain.py policy
+
+# 生成 SBOM
+python tools/verify_supply_chain.py sbom > sbom.json
+```
+
+**三样东西串成一条链**，少一环链条就断：
+
+```
+依赖锁(哈希) → SBOM(引用依赖哈希) → 镜像签名(覆盖 SBOM 哈希)
+```
+
+- 只有依赖锁 → 镜像本身可被替换；
+- 只有 SBOM → 证明不了清单对应的是你运行的实物；
+- 只有签名 → 签了但不知道装了什么（空头支票）。
+
+**两个容易做错的地方**：
+
+1. **锁文件要含全部平台哈希** —— numpy/scipy/pandas 带 C 扩展，
+   每个平台各有 wheel。只锁一个哈希的锁文件**只在生成它的那台机器上可安装**，
+   那不叫锁，叫自断手脚。本仓库的 `requirements.lock` 收录了 143 个真实 PyPI 哈希。
+2. **签名绑 digest 不绑 tag** —— 与 PRD 10.1 对 `env_digest` 的要求同源：
+   tag 是可变的，`latest` 可以在你验证之后被重新指向别的东西。
+
+**CI 配置**：唯一真源在 `ci/github-actions-ci.yml`。
+本仓库的 PAT 缺少 `workflow` scope，GitHub 会拒绝推送 `.github/workflows/*.yml`
+（git push 与 REST API 均被拒），所以改用：
+
+```bash
+python tools/enable_ci.py --check     # 本地跑一遍 CI 里的每条命令
+python tools/enable_ci.py --install   # 安装到 .github/workflows/ci.yml
+```
+
+`--check` 是有意义的：**一份跑不通的 CI 配置比没有更糟**，
+它会给人"有 CI"的错觉，而实际问题要到别人 fork 之后才暴露。
 
 ---
 
@@ -192,6 +245,10 @@ Agent 契约要求失败返回 `FAILED(reason_code)`，
 - **K8s 部署**：四域隔离矩阵已为代码常量，需落为部署层配置
 - **成本/风险模型服务**：`cost_model_version` / `risk_model_version` 已登记为字段，
   但模型本体是外部服务，仓库内只有版本指纹
+- **镜像签名密钥体系**：当前用 HMAC 模拟（签验同一把密钥）。
+  生产需换非对称签名 —— 私钥在 KMS，Agent 不可读（PRD 12.4）；
+  接口已设计成不随替换而变
+- **SBOM 漏洞扫描**：当前 SBOM 记录成分与哈希，未接 CVE 库做主动比对
 
 ---
 
