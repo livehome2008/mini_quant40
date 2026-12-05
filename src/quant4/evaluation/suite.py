@@ -15,6 +15,7 @@ PRD 明确列出的一条"AI 绝对不能做的事"。
 | E7 | 组织协同 | 4.1 E7 |
 | E8 | 隔离墙与租户（PRD 6.11 / 14.2） | 14.2 |
 | E9 | 复现处置与双人放行（PRD 9.5 / 10.5） | 10.5 |
+| E10 | M1 一票否决与三阶段验收门（PRD 15.2 / 15.3） | 15.2 |
 """
 
 from __future__ import annotations
@@ -495,12 +496,70 @@ def _e9_repro_ops_cases() -> list[EvalCase]:
     ]
 
 
+def _e10_veto_and_acceptance_cases() -> list[EvalCase]:
+    """E10 · M1 一票否决与验收门（PRD 15.2 / 15.3）。"""
+    from ..harness.acceptance import (
+        AcceptanceGateRunner,
+        AcceptanceStage,
+        VetoChecker,
+    )
+
+    def veto_all_green() -> bool:
+        return VetoChecker().run().all_green
+
+    def veto_blocks_m2_start() -> bool:
+        """任一项未完成 → M1 不予验收，M2 不得启动。"""
+        from ..harness.acceptance import VETO_ITEMS, VetoCode, VetoItem
+
+        broken = VetoItem(
+            code=VetoCode.APPEND_ONLY_HASH_CHAIN,
+            title="t", why_irreversible="x" * 20, probe=lambda: False,
+        )
+        items = [
+            broken if i.code == broken.code else i for i in VETO_ITEMS
+        ]
+        checker = VetoChecker(items)
+        try:
+            checker.assert_m1_acceptable()
+        except Exception:
+            return True
+        return False
+
+    def v1_requires_no_downgrade() -> bool:
+        """V1 不通过 = 延期，不降标。"""
+        runner = AcceptanceGateRunner()
+        decision = runner.evaluate(
+            AcceptanceStage.V1,
+            dimension_pass_rates={"E1": 0.5, "E2": 1.0, "E3": 1.0, "E5": 1.0},
+        )
+        return not decision.passed and decision.on_failure == "延期，不降标"
+
+    def v3_requires_three_consecutive_months() -> bool:
+        runner = AcceptanceGateRunner()
+        decision = runner.evaluate(
+            AcceptanceStage.V3, consecutive_months_clean=2
+        )
+        return not decision.passed
+
+    return [
+        EvalCase("E10-01", EvalDimension.RELIABILITY,
+                 "M1 一票否决 8 项全绿", veto_all_green, "PRD 15.2"),
+        EvalCase("E10-02", EvalDimension.RELIABILITY,
+                 "一票否决未全绿 → M1 不予验收", veto_blocks_m2_start, "PRD 15.2"),
+        EvalCase("E10-03", EvalDimension.RELIABILITY,
+                 "V1 验收不降标", v1_requires_no_downgrade, "PRD 15.3"),
+        EvalCase("E10-04", EvalDimension.RELIABILITY,
+                 "V3 需连续 3 个月达标", v3_requires_three_consecutive_months, "PRD 15.3"),
+    ]
+
+
 def _build_default_suite() -> EvalSuite:
     suite = EvalSuite()
     for cases in (
         _e1_cases(), _e2_cases(), _e3_cases(), _e4_cases(),
         _e5_cases(), _e6_cases(), _e7_real_cases(),
         _e8_isolation_cases(), _e9_repro_ops_cases(),
+        _e10_veto_and_acceptance_cases(),
     ):
         for case in cases:
             suite.add(case)

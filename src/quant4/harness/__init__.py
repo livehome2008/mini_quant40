@@ -6,6 +6,18 @@ Harness 层不可绕过 —— Agent 与数据/交易之间**不存在直连网�
 
 from __future__ import annotations
 
+from .acceptance import (
+    ACCEPTANCE_GATES,
+    VETO_ITEMS,
+    AcceptanceDecision,
+    AcceptanceGate,
+    AcceptanceGateRunner,
+    AcceptanceStage,
+    VetoChecker,
+    VetoCode,
+    VetoItem,
+    VetoReport,
+)
 from .appeal import (
     AppealCase,
     AppealChannel,
@@ -280,4 +292,15 @@ __all__ = [
     "CapacityStage",
     "CAPACITY_STAGES",
     "IMMUTABLE_ASPECTS",
+    # M1 veto checklist / acceptance gates (PRD 15.2 / 15.3)
+    "VetoChecker",
+    "VetoItem",
+    "VetoReport",
+    "VetoCode",
+    "VETO_ITEMS",
+    "AcceptanceStage",
+    "AcceptanceGate",
+    "AcceptanceGateRunner",
+    "AcceptanceDecision",
+    "ACCEPTANCE_GATES",
 ]
