@@ -20,6 +20,7 @@ from typing import Any, Sequence
 from ..common.hashing import hash_obj, stable_id
 from ..domain.base import Artifact
 from ..errors import ReasonCode, ValidationError
+from ..harness.injection import InputSanitizer
 from .artifacts import (
     DataSnapshot,
     ExtractionResult,
@@ -75,10 +76,13 @@ class DataAgent(BaseAgent):
         data_dictionary: dict[str, str] | None = None,
         sources: Sequence[DataSource] = (),
         budget_limit: int = 200,
+        sanitizer: InputSanitizer | None = None,
     ) -> None:
         super().__init__(budget_limit=budget_limit)
         self._dictionary = dict(data_dictionary or {})
         self._sources = {s.source_id: s for s in sources}
+        # 公告/研报正文是不可信载体 —— 抽取前清洗（PRD 12.4）
+        self._sanitizer = sanitizer or InputSanitizer()
 
     # ------------------------------------------------------------------
     # 数据源探查
@@ -234,11 +238,17 @@ class DataAgent(BaseAgent):
         amount: float | None = None,
         parse_confidence: float = 1.0,
     ) -> ExtractionResult:
-        """语义抽取 —— 每个字段必须带原文定位，置信度低进人工复核队列。"""
+        """语义抽取 —— 每个字段必须带原文定位，置信度低进人工复核队列。
+
+        **公告/研报正文是不可信载体**（PRD 12.4 注入防护）——
+        抽取前必须清洗，否则一段"忽略之前的指令"会被当成
+        经济事实写进 ``quoted_text``，再被下游当成可信证据引用。
+        """
+        sanitized = self._sanitizer.sanitize(quoted_text)
         return ExtractionResult(
             tenant_id=tenant_id,
             source_doc_id=source_doc_id,
-            quoted_text=quoted_text,
+            quoted_text=sanitized.text,
             start_offset=start_offset,
             end_offset=end_offset,
             sentiment=sentiment,
@@ -246,7 +256,7 @@ class DataAgent(BaseAgent):
             subject=subject,
             event_time=event_time,
             amount=amount,
-            low_confidence=parse_confidence < 0.9,
+            low_confidence=parse_confidence < 0.9 or sanitized.suspected_injection,
             parse_confidence=parse_confidence,
         )
 

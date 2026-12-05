@@ -22,6 +22,7 @@ from typing import Any, Sequence
 from ..common.hashing import stable_id
 from ..domain.base import Artifact
 from ..errors import ReasonCode, ValidationError
+from ..harness.injection import InputSanitizer
 from .artifacts import RetrievalChunk, RetrievalResult
 from .base import BaseAgent, Task, TraceSpan
 
@@ -125,9 +126,13 @@ class RetrievalAgent(BaseAgent):
         *,
         index: SimpleKeywordIndex | None = None,
         budget_limit: int = 200,
+        sanitizer: InputSanitizer | None = None,
     ) -> None:
         super().__init__(budget_limit=budget_limit)
         self._index = index or SimpleKeywordIndex()
+        # 检索语料是**外部不可信内容**（研报/新闻/公告）——
+        # 注入防护在检索入口就做，不给内容任何机会进入下游。
+        self._sanitizer = sanitizer or InputSanitizer()
 
     # ------------------------------------------------------------------
     def retrieve(
@@ -140,13 +145,16 @@ class RetrievalAgent(BaseAgent):
         rejection_library: Sequence[dict[str, Any]] = (),
     ) -> RetrievalResult:
         """检索 —— 空结果必须固定话术拒答。"""
+        # --- 注入防护：查询语料先清洗 ---
+        clean_query = self._sanitizer.sanitize(query).text
         chunks: list[RetrievalChunk] = []
-        for document, score in self._index.search(query, limit=limit):
+        for document, score in self._index.search(clean_query, limit=limit):
             if not document.active:
                 continue
             for chunk_id, start, end in document.chunks():
-                text = document.text[start:end]
-                if not _matches(query, text):
+                # 文档正文同样是不可信载体 —— 清洗后再入库
+                text = self._sanitizer.sanitize(document.text[start:end]).text
+                if not _matches(clean_query, text):
                     continue
                 chunks.append(
                     RetrievalChunk(
@@ -164,7 +172,7 @@ class RetrievalAgent(BaseAgent):
         if include_rejection_reasons:
             for item in rejection_library:
                 text = f"{item.get('reason_code')} {item.get('reason_text')}"
-                if _matches(query, text):
+                if _matches(clean_query, text):
                     chunks.append(
                         RetrievalChunk(
                             tenant_id=tenant_id,

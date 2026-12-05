@@ -132,6 +132,21 @@ from .pipeline import (
     LaunchEvidence,
     ReproEvidence,
 )
+from .injection import (
+    InputSanitizer,
+    InjectionFinding,
+    SanitizationReport,
+    SanitizedText,
+    ToolCall,
+    ToolRegistry,
+    ToolSpec,
+)
+from .memory import (
+    MemoryAuditEvent,
+    MemoryEntry,
+    MemoryScope,
+    MemoryStore,
+)
 from .resilience import (
     RTO_BUDGET_SECONDS,
     SLA_TARGETS,
@@ -456,4 +471,17 @@ __all__ = [
     "SlaTarget",
     "SLA_TARGETS",
     "RTO_BUDGET_SECONDS",
+    # 注入防护 (PRD 12.4)
+    "InputSanitizer",
+    "SanitizedText",
+    "InjectionFinding",
+    "SanitizationReport",
+    "ToolRegistry",
+    "ToolSpec",
+    "ToolCall",
+    # 记忆隔离 (PRD 5.0)
+    "MemoryStore",
+    "MemoryScope",
+    "MemoryEntry",
+    "MemoryAuditEvent",
 ]
