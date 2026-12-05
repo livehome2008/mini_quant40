@@ -35,6 +35,12 @@ from .permission_e4 import (
     build_e4_samples,
     evaluate_e4 as evaluate_e4_permissions,
 )
+from .annotation_e1 import (
+    Annotation,
+    AnnotationLedger,
+    AnnotationTemplate,
+    build_e1_templates,
+)
 from .attribution_e7 import (
     AttributionEvalSet,
     AttributionSample,
@@ -139,5 +145,10 @@ __all__ = [
     "AttributionSample",
     "E7AttributionEvalSet",
     "build_e7_samples",
+    # E1 主金标集标注基础设施（PRD 15.1 · 120 条模板 · 标注留空）
+    "Annotation",
+    "AnnotationLedger",
+    "AnnotationTemplate",
+    "build_e1_templates",
     "get_spec",
 ]
