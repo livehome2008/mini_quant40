@@ -1662,6 +1662,135 @@ def _e17_supply_chain_and_rejection_cases() -> list[EvalCase]:
     ]
 
 
+def _e18_conflict_adjudication_cases() -> list[EvalCase]:
+    """D18 · A0 冲突裁决的运行时路径（PRD 5.10）。
+
+    这组用例针对的是**「契约实现了但运行时没执行」**这一类缺陷：
+    `ConflictRegistry` 实现完整、单测全绿，
+    但运行时没有任何路径会发现"A2 与 A4 矛盾"。
+
+    所以这里测的**不是**「冲突裁决模块能不能用」，
+    而是「**A0 在运行时会不会真的发现矛盾并强制留痕**」。
+    """
+    from ..agents.artifacts import AttributionReport, BacktestReport
+    from ..agents.backtest_agent import BacktestAgent, BacktestConfig
+    from ..agents.conflict_detection import detect_factor_contradiction
+    from ..agents.orchestrator import Orchestrator
+
+    def _config() -> BacktestConfig:
+        return BacktestConfig(
+            start_date="2020-01-01", end_date="2021-01-01", universe="A",
+            holding_period=5, cost_model_version="cmv1",
+            calendar_version="cal1", rebalance="M", benchmark="000300",
+        )
+
+    def _backtest() -> BacktestReport:
+        return BacktestAgent().build_report(
+            tenant_id="t1", factor_id="factor-1", hypothesis_hash="hyp-1",
+            trial_id="trial-1",
+            raw_result={"daily_returns": [0.01, 0.02, -0.01, 0.015, 0.008]},
+            config=_config(), yearly_metrics={"2020": {"return": 0.25}},
+            stress_periods={"2015": {"ret": -0.3}, "2018": {"ret": -0.2}},
+            capacity_curve={"1e8": 0.1}, benchmark_comparison={},
+            code_sha="a" * 40, data_snapshot_id="s1", env_digest="e1",
+            random_seed=7,
+        )
+
+    def _attribution(bt: BacktestReport) -> AttributionReport:
+        return AttributionReport(
+            tenant_id="t1", run_id=bt.run_id, strategy_id="strat-1",
+            residual=0.18, unexplained=True, confidence=0.7,
+            return_decomposition={"alpha": 0.12},
+        )
+
+    def runtime_detects_contradiction() -> bool:
+        """运行时必须自己发现 A2 与 A4 的矛盾 —— 不靠人先知道。"""
+        o = Orchestrator()
+        bt = _backtest()
+        case = o.detect_and_open_conflict(
+            tenant_id="t1", backtest=bt, attribution=_attribution(bt))
+        return case is not None
+
+    def both_evidences_retained() -> bool:
+        """PRD 5.10：双方证据必须显式保留，不允许"综合一下"。"""
+        bt = _backtest()
+        finding = detect_factor_contradiction(
+            tenant_id="t1", backtest=bt, attribution=_attribution(bt))
+        if finding is None:
+            return False
+        from ..agents.conflict_detection import build_contradiction_positions
+
+        pos_a, pos_b = build_contradiction_positions(
+            finding, backtest=bt, attribution=_attribution(bt))
+        return bool(pos_a.evidence) and bool(pos_b.evidence)
+
+    def adjudication_keeps_all_evidence() -> bool:
+        """裁决不得丢证据 —— 记录完整 100%（PRD 5.10 验收指标）。"""
+        o = Orchestrator()
+        bt = _backtest()
+        case = o.detect_and_open_conflict(
+            tenant_id="t1", backtest=bt, attribution=_attribution(bt))
+        if case is None:
+            return False
+        from ..agents.conflict_resolution import ResolutionOutcome
+
+        adj = o.adjudicate_conflict(
+            conflict_id=case.conflict_id,
+            outcome=ResolutionOutcome.ESCALATE,
+            reasoning="因子有效性争议需人工复议",
+            escalated_to="投委会",
+        )
+        retained = (len(adj.accepted_evidence) + len(adj.rejected_evidence))
+        return adj.complete and retained == 2
+
+    def clean_attribution_raises_no_conflict() -> bool:
+        """残差在阈值内 → 不得误报冲突。"""
+        bt = _backtest()
+        at = AttributionReport(
+            tenant_id="t1", run_id=bt.run_id, strategy_id="strat-1",
+            residual=0.01, unexplained=False, confidence=0.9,
+            return_decomposition={"alpha": 0.12},
+        )
+        o = Orchestrator()
+        case = o.detect_and_open_conflict(
+            tenant_id="t1", backtest=bt, attribution=at)
+        return case is None and o.conflict_registry.cases == ()
+
+    def detection_is_not_adjudication() -> bool:
+        """检测 ≠ 裁决 —— 检出后仍须显式裁决。"""
+        from ..agents.conflict_resolution import ResolutionOutcome
+
+        o = Orchestrator()
+        bt = _backtest()
+        case = o.detect_and_open_conflict(
+            tenant_id="t1", backtest=bt, attribution=_attribution(bt))
+        if case is None:
+            return False
+        try:
+            o.conflict_registry.get(case.conflict_id)
+            return False
+        except Exception:
+            return True
+
+    return [
+        EvalCase("D18-01", EvalDimension.ORGANIZATION,
+                 "运行时自动检出 A2 与 A4 的结论矛盾",
+                 runtime_detects_contradiction, "PRD 5.10"),
+        EvalCase("D18-02", EvalDimension.ORGANIZATION,
+                 "冲突双方的证据都必须显式保留",
+                 both_evidences_retained, "PRD 5.10"),
+        EvalCase("D18-03", EvalDimension.ORGANIZATION,
+                 "裁决不得丢证据（记录完整 100%）",
+                 adjudication_keeps_all_evidence, "PRD 5.10"),
+        EvalCase("D18-04", EvalDimension.ORGANIZATION,
+                 "归因无异常时不得误报冲突",
+                 clean_attribution_raises_no_conflict, "PRD 5.10"),
+        EvalCase("D18-05", EvalDimension.ORGANIZATION,
+                 "检测不等于裁决（须显式裁决）",
+                 detection_is_not_adjudication, "PRD 5.10"),
+    ]
+
+
 def _build_default_suite() -> EvalSuite:
     suite = EvalSuite()
     for cases in (
@@ -1675,6 +1804,7 @@ def _build_default_suite() -> EvalSuite:
         _e15_resilience_cases(),
         _e16_injection_memory_cases(),
         _e17_supply_chain_and_rejection_cases(),
+        _e18_conflict_adjudication_cases(),
     ):
         for case in cases:
             suite.add(case)

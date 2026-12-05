@@ -453,6 +453,15 @@ class ConflictRegistry:
     def adjudications(self) -> tuple[ConflictAdjudication, ...]:
         return tuple(self._adjudications.values())
 
+    @property
+    def cases(self) -> tuple[ConflictCase, ...]:
+        """已登记的**全部**冲突（按登记顺序）。
+
+        审计需要看到"登记过但还没裁决"的冲突 ——
+        只有 :meth:`get_case` 按 ID 查是不够的。
+        """
+        return tuple(self._cases.values())
+
     def get(self, conflict_id: str) -> ConflictAdjudication:
         adj = self._adjudications.get(conflict_id)
         if adj is None:

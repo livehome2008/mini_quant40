@@ -47,6 +47,12 @@ from .base import (
     TraceSpan,
 )
 from .compliance_agent import ComplianceAgent, ComplianceRule
+from .conflict_detection import (
+    RESIDUAL_CONTRADICTION_THRESHOLD,
+    ContradictionFinding,
+    build_contradiction_positions,
+    detect_factor_contradiction,
+)
 from .conflict_resolution import (
     EVIDENCE_WEIGHTS,
     ConflictAdjudication,
@@ -166,6 +172,10 @@ __all__ = [
     "ResolutionOutcome",
     "EVIDENCE_WEIGHTS",
     "suggest_outcome",
+    "RESIDUAL_CONTRADICTION_THRESHOLD",
+    "ContradictionFinding",
+    "detect_factor_contradiction",
+    "build_contradiction_positions",
     "RetrievalAgent",
     "SimpleKeywordIndex",
     "Document",

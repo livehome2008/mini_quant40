@@ -18,8 +18,19 @@ from typing import Any, Sequence
 from ..common.hashing import stable_id
 from ..domain.base import Artifact
 from ..errors import ReasonCode, ValidationError
-from .artifacts import BudgetAllocation, ConflictResolution, TaskGraph
+from .artifacts import (
+    AttributionReport,
+    BacktestReport,
+    BudgetAllocation,
+    ConflictResolution,
+    TaskGraph,
+)
 from .base import BaseAgent, Task, TraceSpan
+from .conflict_detection import (
+    RESIDUAL_CONTRADICTION_THRESHOLD,
+    build_contradiction_positions,
+    detect_factor_contradiction,
+)
 from .conflict_resolution import (
     ConflictAdjudication,
     ConflictCase,
@@ -168,6 +179,62 @@ class Orchestrator(BaseAgent):
     # ------------------------------------------------------------------
     # 冲突裁决（PRD 5.10）
     # ------------------------------------------------------------------
+    def detect_and_open_conflict(
+        self,
+        *,
+        tenant_id: str,
+        backtest: BacktestReport,
+        attribution: AttributionReport,
+        agent_backtest: str = "agent:A2",
+        agent_attribution: str = "agent:A4",
+        conflict_id: str | None = None,
+        residual_threshold: float = RESIDUAL_CONTRADICTION_THRESHOLD,
+    ) -> ConflictCase | None:
+        """**运行时**检测矛盾并登记冲突。
+
+        这是 PRD 5.10「A2 与 A4 结论矛盾时召集复议」的落地路径。
+
+        ## 为什么必须走这一条
+
+        旧实现只有 :meth:`open_conflict`（手工登记），
+        而它**只在测试里被调用过** —— 运行时没有任何路径会
+        发现"A2 与 A4 矛盾了"。
+
+        手工登记 = 人已经知道了才会登记。
+        PRD 要的是**系统自己发现矛盾并强制留痕**。
+
+        ## 返回
+
+        发现矛盾 → :class:`ConflictCase`（已登记）；
+        无矛盾 → ``None``。
+
+        **登记 ≠ 裁决** —— 裁决仍须显式调用
+        :meth:`adjudicate_conflict`。
+        """
+        finding = detect_factor_contradiction(
+            tenant_id=tenant_id,
+            backtest=backtest,
+            attribution=attribution,
+            agent_backtest=agent_backtest,
+            agent_attribution=agent_attribution,
+            conflict_id=conflict_id,
+            residual_threshold=residual_threshold,
+        )
+        if finding is None:
+            return None
+        position_a, position_b = build_contradiction_positions(
+            finding,
+            backtest=backtest,
+            attribution=attribution,
+        )
+        return self.open_conflict(
+            conflict_id=finding.conflict_id,
+            tenant_id=finding.tenant_id,
+            topic=finding.topic,
+            position_a=position_a,
+            position_b=position_b,
+        )
+
     def open_conflict(
         self,
         *,
