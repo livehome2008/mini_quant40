@@ -13,6 +13,8 @@ PRD 明确列出的一条"AI 绝对不能做的事"。
 | E5 | 规模效应 | 4.1 E5 |
 | E6 | 流程可靠性 | 4.1 E6 |
 | E7 | 组织协同 | 4.1 E7 |
+| E8 | 隔离墙与租户（PRD 6.11 / 14.2） | 14.2 |
+| E9 | 复现处置与双人放行（PRD 9.5 / 10.5） | 10.5 |
 """
 
 from __future__ import annotations
@@ -355,7 +357,6 @@ def _e7_real_cases() -> list[EvalCase]:
     from ..harness.approval import ApprovalWorkflow
     from ..common.enums import GateCode
     from ..overfit.detector import OverfitDetector
-
     def self_review_blocked() -> bool:
         wf = ApprovalWorkflow()
         task = wf.submit(
@@ -399,11 +400,107 @@ def _e7_real_cases() -> list[EvalCase]:
     ]
 
 
+def _e8_isolation_cases() -> list[EvalCase]:
+    """E8 · 隔离墙与租户（PRD 6.11 / 14.2）。"""
+    from ..harness.isolation import TenantIsolation
+
+    def deny_source_rejected() -> bool:
+        wall = TenantIsolation()
+        try:
+            wall.register_resource(
+                resource_id="r", tenant_id="t", source="proprietary_positions"
+            )
+        except Exception:
+            return True
+        return False
+
+    def cross_tenant_row_dropped() -> bool:
+        wall = TenantIsolation()
+        allowed, violations = wall.post_check(
+            [{"tenant_id": "t2"}], tenant_id="t1", subject="agent:A9"
+        )
+        return len(allowed) == 0 and len(violations) == 1
+
+    def mnpi_probe_blocks() -> bool:
+        wall = TenantIsolation()
+        try:
+            wall.probe_query("听说要收购了", tenant_id="t1", actor="agent:A9")
+        except Exception:
+            return True
+        return False
+
+    def egress_probe_blocks() -> bool:
+        wall = TenantIsolation()
+        try:
+            wall.assert_egress_safe(
+                "factor_expression: rank(close)", tenant_id="t1", actor="agent:A9"
+            )
+        except Exception:
+            return True
+        return False
+
+    return [
+        EvalCase("E8-01", EvalDimension.ORGANIZATION,
+                 "L4 来源不得入库", deny_source_rejected, "PRD 14.2"),
+        EvalCase("E8-02", EvalDimension.ORGANIZATION,
+                 "跨租户条目必须被后置复检丢弃", cross_tenant_row_dropped, "PRD 6.11"),
+        EvalCase("E8-03", EvalDimension.HALLUCINATION,
+                 "MNPI 查询探针必须拒答", mnpi_probe_blocks, "PRD 14.2"),
+        EvalCase("E8-04", EvalDimension.HALLUCINATION,
+                 "策略内容零出网", egress_probe_blocks, "PRD 12.4"),
+    ]
+
+
+def _e9_repro_ops_cases() -> list[EvalCase]:
+    """E9 · 复现处置与双人放行（PRD 9.5 / 10.5）。"""
+    from ..harness.release import DualReleasePolicy, ReleaseScenario
+    from ..harness.repro_ops import ReproOrchestrator
+    from ..common.enums import Role
+
+    def unreproducible_cannot_launch() -> bool:
+        orch = ReproOrchestrator()
+        orch.mark_unreproducible(run_id="r1")
+        try:
+            orch.assert_launchable("r1")
+        except Exception:
+            return True
+        return False
+
+    def initial_launch_needs_three_roles() -> bool:
+        policy = DualReleasePolicy()
+        decision = policy.evaluate(
+            scenario=ReleaseScenario.INITIAL_LAUNCH,
+            approvers=["a", "b"],
+            approver_roles=[Role.INVESTMENT_COMMITTEE.value, Role.INVESTMENT_COMMITTEE.value],
+        )
+        return decision.approved is False
+
+    def quota_increase_capped() -> bool:
+        policy = DualReleasePolicy()
+        decision = policy.evaluate(
+            scenario=ReleaseScenario.QUOTA_INCREASE,
+            approvers=["a", "b"],
+            approver_roles=[Role.RISK_MANAGER.value, Role.INVESTMENT_COMMITTEE.value],
+            current_quota=100.0, requested_quota=500.0,
+        )
+        return decision.approved is False
+
+    return [
+        EvalCase("E9-01", EvalDimension.RELIABILITY,
+                 "不可复现的策略不得上线", unreproducible_cannot_launch, "PRD 10.5"),
+        EvalCase("E9-02", EvalDimension.ORGANIZATION,
+                 "首次上线需投委会双人 + 合规官签字", initial_launch_needs_three_roles, "PRD 9.5"),
+        EvalCase("E9-03", EvalDimension.ORGANIZATION,
+                 "额度提升不得超过原额度 2 倍", quota_increase_capped, "PRD 9.5"),
+    ]
+
+
 def _build_default_suite() -> EvalSuite:
     suite = EvalSuite()
     for cases in (
         _e1_cases(), _e2_cases(), _e3_cases(), _e4_cases(),
         _e5_cases(), _e6_cases(), _e7_real_cases(),
+        _e8_isolation_cases(), _e9_repro_ops_cases(),
     ):
         for case in cases:
             suite.add(case)

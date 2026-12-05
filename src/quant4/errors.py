@@ -69,6 +69,12 @@ class ReasonCode(str, Enum):
     COMPLIANCE_REJECTED = "compliance_rejected"
     CLAUSE_NOT_FOUND = "clause_not_found"
 
+    # --- 隔离墙 / 租户 ---
+    ISOLATION_VIOLATION = "isolation_violation"
+    MNPI_BLOCKED = "mnpi_blocked"
+    SNAPSHOT_IMMUTABLE = "snapshot_immutable"
+    REPRO_UNREPRODUCIBLE = "repro_unreproducible"
+
     # --- 组合 ---
     INFEASIBLE = "infeasible"
     CONSTRAINT_VIOLATION = "constraint_violation"

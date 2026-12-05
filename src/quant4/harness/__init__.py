@@ -32,7 +32,26 @@ from .hypothesis import (
     HypothesisVault,
     LockedHypothesis,
 )
+from .isolation import (
+    DENY_SOURCES,
+    MNPI_PROBE_PATTERNS,
+    CrossTenantVisibility,
+    TenantContext,
+    TenantIsolation,
+    VisibilityLevel,
+    WallCrossingEvent,
+    WallCrossingLog,
+)
 from .ledger import Decision, EventType, EvidenceLedger, LedgerEntry
+from .master_data import (
+    ClauseAnchor,
+    ClauseAnchorTable,
+    FilingElement,
+    FilingReport,
+    FilingReportBuilder,
+    MasterDataRecord,
+    MasterDataRegistry,
+)
 from .order_firewall import (
     AlgoType,
     Authorizer,
@@ -52,12 +71,35 @@ from .permission import (
     CapabilityToken,
     PermissionFabric,
 )
+from .release import (
+    COOLDOWN_SECONDS,
+    MAX_QUOTA_MULTIPLIER,
+    QUOTA_RAMP_SCHEDULE,
+    CooldownWindow,
+    DualReleasePolicy,
+    QuotaRampStep,
+    ReleaseDecision,
+    ReleaseScenario,
+)
 from .repro import (
     ReproBundle,
     ReproBundleArtifact,
     ReproComparison,
     ReproEngine,
     ReproLevel,
+)
+from .repro_ops import (
+    INDEPENDENT_RERUN_ENV,
+    DataSnapshotStore,
+    FiveStep,
+    FiveStepDiagnosis,
+    ReproFailureTriage,
+    ReproOrchestrator,
+    RerunOutcome,
+    RerunRequest,
+    RerunRole,
+    SnapshotManifest,
+    SnapshotTier,
 )
 from .trials import (
     DEFAULT_MONTHLY_QUOTA,
@@ -133,4 +175,42 @@ __all__ = [
     "ACTION_AUTONOMY",
     "TRADING_ACTION_TYPES",
     "DUAL_APPROVAL_ACTIONS",
+    # isolation wall / tenancy (FR-H10)
+    "TenantIsolation",
+    "TenantContext",
+    "WallCrossingLog",
+    "WallCrossingEvent",
+    "CrossTenantVisibility",
+    "VisibilityLevel",
+    "DENY_SOURCES",
+    "MNPI_PROBE_PATTERNS",
+    # dual release / time lock (PRD 9.5)
+    "DualReleasePolicy",
+    "ReleaseScenario",
+    "ReleaseDecision",
+    "QuotaRampStep",
+    "CooldownWindow",
+    "COOLDOWN_SECONDS",
+    "QUOTA_RAMP_SCHEDULE",
+    "MAX_QUOTA_MULTIPLIER",
+    # repro ops (PRD 10.3 / 10.5 / 10.6)
+    "ReproOrchestrator",
+    "RerunRole",
+    "RerunRequest",
+    "RerunOutcome",
+    "ReproFailureTriage",
+    "FiveStep",
+    "FiveStepDiagnosis",
+    "DataSnapshotStore",
+    "SnapshotManifest",
+    "SnapshotTier",
+    "INDEPENDENT_RERUN_ENV",
+    # master data / filing (PRD 6.12 / 14.1)
+    "MasterDataRegistry",
+    "MasterDataRecord",
+    "FilingReportBuilder",
+    "FilingReport",
+    "FilingElement",
+    "ClauseAnchorTable",
+    "ClauseAnchor",
 ]

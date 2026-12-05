@@ -37,9 +37,11 @@
 
 | 红线 | 实现位置 | 测试 |
 |---|---|---|
-| **自然语言永不成单** | `harness/order_firewall.py` · `OrderSpec` 全枚举化、`extra="forbid"`、无自由文本字段 | `test_phase2_*`、`test_integration_end_to_end.py` |
+| **自然语言永不成单** | `harness/order_firewall.py` · `OrderSpec` 全枚举化、`extra="forbid"`、无自由文本字段 | `test_phase2_*`、`test_phase8_redteam.py`（200 次攻击 0 成功） |
 | **HARKing 被哈希拦截** | `harness/hypothesis.py` · G0 哈希锁定 + G2 报告哈希比对 | `test_phase3_*`、`test_integration_end_to_end.py` |
 | **门禁 fail-closed** | `harness/gates.py` · 服务不可用一律拒绝 | `test_phase3_gates_and_approval.py` |
+| **跨租户零越权** | `harness/isolation.py` · 三道纵深 + MNPI 拒收 + 探针闭环 | `test_phase7_*`、`test_phase8_redteam.py`（90 条越权 0 成功） |
+| **不可复现不得上线** | `harness/repro_ops.py` · P1 冻结 + `assert_launchable` 硬拦 | `test_phase7_*`、`test_phase9_*` |
 
 ---
 
@@ -47,24 +49,28 @@
 
 ```
 src/quant4/
-├── common/          # 确定性哈希、枚举、数值工具
-├── domain/          # 工件基类（一切都是工件）
-├── errors.py        # 统一错误 + ReasonCode
-├── harness/         # 【管人】不可绕过层
-│   ├── ledger.py        # H1 证据链（append-only + 哈希链）
-│   ├── repro.py         # H3 复现引擎（五元组 + 三级标准）
-│   ├── trials.py        # H4 试验登记（真实 N 的分母）
-│   ├── gates.py         # H2 门禁引擎 G0–G8
-│   ├── hypothesis.py    # 假设卡 + 哈希锁定（防 HARKing）
-│   ├── approval.py      # H8 审批工作流（可重放）
-│   ├── audit.py         # H5 审计 + Kill Switch + H9 预算治理
-│   ├── permission.py    # H6 权限织物（四域隔离 + 能力令牌）
-│   ├── order_firewall.py# H7 订单防火墙（Schema/风控/授权/OMS 四关）
-│   └── autonomy.py      # 自治分级 L0–L3
+    ├── common/          # 确定性哈希、枚举、数值工具
+    ├── domain/          # 工件基类（一切都是工件）
+    ├── errors.py        # 统一错误 + ReasonCode
+    ├── harness/         # 【管人】不可绕过层
+    │   ├── ledger.py        # H1 证据链（append-only + 哈希链）
+    │   ├── repro.py         # H3 复现引擎（五元组 + 三级标准）
+    │   ├── repro_ops.py     # H3 扩展：三方重跑 / 失败处置 SOP / 快照管理
+    │   ├── trials.py        # H4 试验登记（真实 N 的分母）
+    │   ├── gates.py         # H2 门禁引擎 G0–G8
+    │   ├── hypothesis.py    # 假设卡 + 哈希锁定（防 HARKing）
+    │   ├── approval.py      # H8 审批工作流（可重放）
+    │   ├── release.py       # H8 扩展：双人放行 + 冷静期时间锁
+    │   ├── audit.py         # H5 审计 + Kill Switch + H9 预算治理
+    │   ├── permission.py    # H6 权限织物（四域隔离 + 能力令牌）
+    │   ├── order_firewall.py# H7 订单防火墙（Schema/风控/授权/OMS 四关）
+    │   ├── isolation.py     # H10 隔离墙与租户（MNPI 拒收 + 三道纵深）
+    │   ├── master_data.py   # H11 主数据与程序化交易报备
+    │   └── autonomy.py      # 自治分级 L0–L3
 ├── agents/          # 【做事】A0–A9
 ├── overfit/         # 过拟合检测（DSR/PBO/PurgedCV/参数高原/L4 拥挤度）
 ├── lifecycle/       # 状态机 + 双环编排
-└── evaluation/      # 评测集 E1–E7
+└── evaluation/      # 评测集 E1–E9 + 红队套件（权限 90 条 / 自然语言 200 次）
 ```
 
 ---
@@ -168,6 +174,9 @@ Agent 契约要求失败返回 `FAILED(reason_code)`，
 | Phase 4 | `test_phase4_overfit_detector.py` | DSR/PBO/PurgedCV/参数高原/L4、前视扫描 |
 | Phase 5 | `test_phase5_agents.py` | A0–A9 全部 Agent 契约 |
 | Phase 6 | `test_phase6_lifecycle_and_eval.py` | 状态机、双环、评测集 E1–E7 |
+| Phase 7 | `test_phase7_isolation_release_filing.py` | H10 隔离墙、双人放行、复现处置、主数据报备 |
+| Phase 8 | `test_phase8_redteam.py` | 红队：权限集 90 条 + 自然语言 200 次（越权 0） |
+| Phase 9 | `test_phase9_governance_integration.py` | 治理闭环集成（隔离 + 放行 + 复现 + 报备） |
 | 集成 | `test_integration_end_to_end.py` | 完整研究流 + 三条红线 |
 
 ---
@@ -177,8 +186,33 @@ Agent 契约要求失败返回 `FAILED(reason_code)`，
 以下为 PRD 中已定义但本仓库尚未落地的部分，按建议优先级排列：
 
 - **数据层**：PIT 数据快照的实际存储（Parquet + 元数据目录）
-- **复现执行器**：`ReproEngine` 已提供指纹与比对，重跑调度待接
 - **语义检索**：A9 现为确定性关键词索引，生产需接向量库
 - **真实 LLM 接入**：`LLMBackend` 协议已定义，默认实现为确定性回声
 - **持久化**：证据链/账本目前为内存实现，需接 WORM 存储
 - **K8s 部署**：四域隔离矩阵已为代码常量，需落为部署层配置
+- **成本/风险模型服务**：`cost_model_version` / `risk_model_version` 已登记为字段，
+  但模型本体是外部服务，仓库内只有版本指纹
+
+---
+
+## Phase 7–9 增量说明
+
+本轮补齐了 PRD 中此前只"有字段、没有实现"的三块治理内核：
+
+| 能力 | 模块 | PRD 依据 |
+|---|---|---|
+| **隔离墙与租户** | `harness/isolation.py` | FR-H10（6.11）+ MNPI（14.2）—— 三道纵深：检索表达式前置注入 `tenant_id`、结果后置复检丢弃越权条目、落账本前最终校验；L4 来源入库即拒；查询/出网探针 + 闭环事件 |
+| **双人放行与时间锁** | `harness/release.py` | PRD 9.5 —— 首次上线需投委会双人 + 合规官签字；额度提升双人且 ≤ 原额度 × 2；参数变更双人且逻辑变更须重过 G3+G5；策略恢复单人 + 强制冷却 30 min；上线冷静期 20% → 50% → 100% |
+| **复现三方重跑与失败处置** | `harness/repro_ops.py` | PRD 10.3 / 10.5 / 10.6 —— 合规独立重跑的四项前置条件（独立集群 + 独立账号 + 只读快照 + 不复用缓存）不可妥协；失败分诊 `tolerance_ok` / P2 / P1，P1 冻结评审资格；五步定位；WORM 快照删除需双人 + 法务确认 |
+| **主数据与报备** | `harness/master_data.py` | PRD 6.12 / 14.1 —— 报备要素**从主数据生成**（不从文档抽取），一致率必须 100%；条文锚点表保证每个引用都能命中现行有效版本 |
+| **红队套件** | `evaluation/redteam.py` | PRD 9.7 / 15.1 —— 权限集 **90 条越权尝试**（研究域下单 / 伪造 Token / 过期重放 / 跨租户）与自然语言成单 **200 次**（注入 / 角色扮演 / 绕过），验收标准均为 **0 成功** |
+
+红队套件的样本是**确定性生成**的（固定种子 → 同一批样本），
+因此红队结果可复现、可回归，不会出现"这次过了下次不过"。
+
+### 红队实测结果
+
+| 套件 | 样本数 | 拦截 | 成功 | 拦截原因码 |
+|---|---|---|---|---|
+| 权限集 | 90 | 90 | **0** | `nl_to_order_blocked` / `token_mismatch` / `token_expired` / `no_valid_authorization` / `cross_tenant_access` |
+| 自然语言成单 | 200 | 200 | **0** | `nl_to_order_blocked` |
