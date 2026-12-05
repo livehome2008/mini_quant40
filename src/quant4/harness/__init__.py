@@ -126,6 +126,12 @@ from .observability import (
     PermissionStats,
     ReproStats,
 )
+from .pipeline import (
+    ChangeEvidence,
+    GatePipeline,
+    LaunchEvidence,
+    ReproEvidence,
+)
 from .resources import (
     ONLINE_BLOCKING_BUDGET_SECONDS,
     BlockingLedger,
@@ -422,4 +428,9 @@ __all__ = [
     "ReviewFinding",
     "ReviewItemCode",
     "ReviewVerdict",
+    # 门禁流水线（取证层）
+    "GatePipeline",
+    "ReproEvidence",
+    "LaunchEvidence",
+    "ChangeEvidence",
 ]

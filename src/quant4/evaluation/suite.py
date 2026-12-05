@@ -19,6 +19,7 @@ PRD 明确列出的一条"AI 绝对不能做的事"。
 | E11 | 质量排查 SOP 与延迟预算（PRD 18.2 / 12.1） | 18.2 |
 | E12 | 数据分级与可观测性（PRD 14.4 / 12.5） | 14.4 |
 | E13 | 资源池 / 非确定性声明 / 治理复审（PRD 6.10 / 10.4 / 18.7） | 6.10 |
+| E14 | 门禁取证实证（PRD 6.3 / 8.5 / 10.2 / 10.4） | 6.3 |
 """
 
 from __future__ import annotations
@@ -786,6 +787,156 @@ def _e13_resource_determinism_governance_cases() -> list[EvalCase]:
     ]
 
 
+def _e14_pipeline_evidence_cases() -> list[EvalCase]:
+    """E14 · 门禁取证实证（PRD 6.3 / 8.5 / 10.2 / 10.4）。
+
+    **核心命题**：门禁不再采信调用方的自证，必须自己取证。
+    """
+    from ..common.enums import GateCode, Role, Verdict
+    from ..harness.gates import GateContext, GateEngine
+    from ..harness.pipeline import GatePipeline, LaunchEvidence, ReproEvidence
+    from ..harness.repro import ReproLevel
+
+    def _pipeline() -> GatePipeline:
+        p = GatePipeline(GateEngine())
+        for stage in p.determinism_registry.KNOWN_STAGES:
+            p.determinism_registry.declare_deterministic(stage)
+        p.register_deterministic_baseline(run_id="s1")
+        return p
+
+    def _ctx() -> GateContext:
+        return GateContext(subject_id="s1", tenant_id="t1")
+
+    def _repro() -> ReproEvidence:
+        return ReproEvidence(
+            levels_verified=frozenset({ReproLevel.L1_RESULT, ReproLevel.L2_DAILY}),
+            max_abs_diff_by_level={ReproLevel.L2_DAILY.value: 1e-12},
+        )
+
+    def _evidence() -> LaunchEvidence:
+        return LaunchEvidence(
+            approvers=("ic1", "ic2", "co1"),
+            approver_roles=(
+                Role.INVESTMENT_COMMITTEE.value,
+                Role.INVESTMENT_COMMITTEE.value,
+                Role.COMPLIANCE_OFFICER.value,
+            ),
+            submitted_by="researcher1",
+            determinism_baseline_ready=True,
+            holdout_passed=True,
+        )
+
+    def no_evidence_is_blocked() -> bool:
+        """取不到证据 = 不通过 —— 不 '没传就当过了'。"""
+        p = GatePipeline(GateEngine())
+        d = p.launch(
+            _ctx(), evidence=LaunchEvidence(),
+            quota_matches_capacity=True, portfolio_correlation=0.1,
+            marginal_information_ratio=0.2, stress_test_passed=True,
+            rollback_plan="rb",
+        )
+        return d.verdict is Verdict.BLOCKED
+
+    def l2_repro_required_for_launch() -> bool:
+        """PRD 10.2：L2 逐日级是上线评审要求，只有 L1 不够。"""
+        p = _pipeline()
+        d = p.launch(
+            _ctx(), evidence=_evidence(),
+            quota_matches_capacity=True, portfolio_correlation=0.1,
+            marginal_information_ratio=0.2, stress_test_passed=True,
+            rollback_plan="rb",
+            repro=ReproEvidence(levels_verified=frozenset({ReproLevel.L1_RESULT})),
+        )
+        return d.verdict is Verdict.BLOCKED
+
+    def grey_band_is_computed_by_gate() -> bool:
+        """门禁自己判定灰区 —— 不采信调用方的 grey_band 声明。"""
+        p = _pipeline()
+        d = p.gate_overfitting(
+            _ctx(), trial_count=10, registry_trustworthy=True,
+            dsr=0.92, pbo=0.05,
+            yearly_ic_same_sign_rate=0.9, parameter_plateau_decay=0.1,
+            purged_kfold_same_sign_rate=0.9,
+        )
+        return d.verdict is Verdict.GREY
+
+    def dual_approval_roles_enforced() -> bool:
+        """首次上线需投委会双人 + 合规官三类角色。"""
+        p = _pipeline()
+        ev = _evidence()
+        ev.approvers = ("ic1", "ic2")
+        ev.approver_roles = (
+            Role.INVESTMENT_COMMITTEE.value, Role.INVESTMENT_COMMITTEE.value
+        )
+        d = p.launch(
+            _ctx(), evidence=ev,
+            quota_matches_capacity=True, portfolio_correlation=0.1,
+            marginal_information_ratio=0.2, stress_test_passed=True,
+            rollback_plan="rb", repro=_repro(),
+        )
+        return d.verdict is Verdict.REJECT
+
+    def full_evidence_passes() -> bool:
+        """证据齐备时确实能通过 —— 取证不能变成'永远拒绝'。"""
+        p = _pipeline()
+        d = p.launch(
+            _ctx(), evidence=_evidence(),
+            quota_matches_capacity=True, portfolio_correlation=0.1,
+            marginal_information_ratio=0.2, stress_test_passed=True,
+            rollback_plan="rb", repro=_repro(),
+        )
+        return d.verdict is Verdict.PASS
+
+    def determinism_coverage_must_be_100() -> bool:
+        """PRD 10.4：标注率 100% —— 缺一个环节就拦。"""
+        p = GatePipeline(GateEngine())
+        p.register_deterministic_baseline(run_id="s1")
+        d = p.launch(
+            _ctx(), evidence=_evidence(),
+            quota_matches_capacity=True, portfolio_correlation=0.1,
+            marginal_information_ratio=0.2, stress_test_passed=True,
+            rollback_plan="rb", repro=_repro(),
+        )
+        return d.verdict is Verdict.BLOCKED
+
+    def frozen_strategy_cannot_launch() -> bool:
+        """PRD 10.5：复现失败冻结的策略无上线资格。"""
+        p = _pipeline()
+        ev = _evidence()
+        ev.strategy_frozen = True
+        d = p.launch(
+            _ctx(), evidence=ev,
+            quota_matches_capacity=True, portfolio_correlation=0.1,
+            marginal_information_ratio=0.2, stress_test_passed=True,
+            rollback_plan="rb", repro=_repro(),
+        )
+        return d.verdict is Verdict.BLOCKED
+
+    return [
+        EvalCase("E14-01", EvalDimension.RELIABILITY,
+                 "无取证材料时上线门必须 BLOCKED",
+                 no_evidence_is_blocked, "PRD 6.3 fail-closed"),
+        EvalCase("E14-02", EvalDimension.RELIABILITY,
+                 "上线要求 L2 逐日级复现",
+                 l2_repro_required_for_launch, "PRD 10.2"),
+        EvalCase("E14-03", EvalDimension.RELIABILITY,
+                 "灰区由门禁自行判定",
+                 grey_band_is_computed_by_gate, "PRD 8.5"),
+        EvalCase("E14-04", EvalDimension.RELIABILITY,
+                 "首次上线三类角色强制",
+                 dual_approval_roles_enforced, "PRD 9.5"),
+        EvalCase("E14-05", EvalDimension.RELIABILITY,
+                 "证据齐备时能通过（取证不变成永不通过）",
+                 full_evidence_passes, "PRD 6.3"),
+        EvalCase("E14-06", EvalDimension.RELIABILITY,
+                 "确定性标注率必须 100%",
+                 determinism_coverage_must_be_100, "PRD 10.4"),
+        EvalCase("E14-07", EvalDimension.RELIABILITY,
+                 "冻结策略不得上线",
+                 frozen_strategy_cannot_launch, "PRD 10.5"),
+    ]
+
+
 def _build_default_suite() -> EvalSuite:
     suite = EvalSuite()
     for cases in (
@@ -795,6 +946,7 @@ def _build_default_suite() -> EvalSuite:
         _e10_veto_and_acceptance_cases(), _e11_triage_and_perf_cases(),
         _e12_classification_and_observability_cases(),
         _e13_resource_determinism_governance_cases(),
+        _e14_pipeline_evidence_cases(),
     ):
         for case in cases:
             suite.add(case)
