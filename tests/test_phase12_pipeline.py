@@ -18,6 +18,8 @@ from quant4.harness.pipeline import (
     GatePipeline,
     HoldoutEvidence,
     SupplyChainEvidence,
+    DeploymentIsolationEvidence,
+    PermissionDiffEvidence,
     LaunchEvidence,
     ReproEvidence,
 )
@@ -65,6 +67,21 @@ def _full_supply_chain() -> SupplyChainEvidence:
         lock_hash="lh",
         sbom_hash="sh",
     )
+
+
+def _full_deployment() -> DeploymentIsolationEvidence:
+    """通过部署隔离核查的取证材料（PRD 9.1 / 15.2 第 4 项）。"""
+    return DeploymentIsolationEvidence(
+        topology_id="topo-1",
+        topology_hash="th",
+        signed=True,
+        topology_ok=True,
+    )
+
+
+def _full_permission_diff() -> PermissionDiffEvidence:
+    """无权限变更的快照 diff 取证材料（PRD 9.4）。"""
+    return PermissionDiffEvidence(has_changes=False)
 
 
 def _full_launch_evidence() -> LaunchEvidence:
@@ -149,6 +166,7 @@ class TestLaunchEvidence:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(), supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.verdict is Verdict.PASS, decision.gaps
 
@@ -167,6 +185,7 @@ class TestLaunchEvidence:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=repro, holdout=_full_holdout(), supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.verdict is Verdict.BLOCKED
         assert any("L2" in g for g in decision.gaps)
@@ -185,6 +204,7 @@ class TestLaunchEvidence:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=repro, holdout=_full_holdout(), supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.verdict is Verdict.BLOCKED
 
@@ -203,6 +223,7 @@ class TestLaunchEvidence:
             rollback_plan="rb", repro=_full_repro(),
             holdout=HoldoutEvidence(opened=True, passed=False, oos_is_ratio=0.3),
             supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.verdict is Verdict.BLOCKED
         assert any("OOS/IS" in g for g in decision.gaps)
@@ -220,6 +241,7 @@ class TestLaunchEvidence:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(), supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.verdict is Verdict.BLOCKED
         assert any("冻结" in g for g in decision.gaps)
@@ -236,6 +258,7 @@ class TestLaunchEvidence:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(), supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.verdict is Verdict.BLOCKED
 
@@ -249,6 +272,7 @@ class TestLaunchEvidence:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(), supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.verdict is Verdict.BLOCKED
         assert any("未登记" in g for g in decision.gaps)
@@ -267,6 +291,7 @@ class TestLaunchEvidence:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(), supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.verdict is Verdict.REJECT
         assert any("双人" in g for g in decision.gaps)
@@ -287,6 +312,7 @@ class TestLaunchEvidence:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(), supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.verdict is Verdict.REJECT
         assert any("合规官" in g for g in decision.gaps)
@@ -303,6 +329,7 @@ class TestLaunchEvidence:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(), supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.verdict is Verdict.REJECT
         assert any("自审" in g for g in decision.gaps)
@@ -318,6 +345,7 @@ class TestLaunchEvidence:
             quota_matches_capacity=True, portfolio_correlation=0.95,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(), supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.verdict is Verdict.REJECT
         assert any("相关性" in g for g in decision.gaps)
@@ -332,6 +360,7 @@ class TestLaunchEvidence:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan=None, repro=_full_repro(), holdout=_full_holdout(), supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.verdict is Verdict.REJECT
         assert any("回滚" in g for g in decision.gaps)
@@ -561,6 +590,7 @@ class TestDecisionBookkeeping:
             quota_matches_capacity=True, portfolio_correlation=0.1,
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_full_repro(), holdout=_full_holdout(), supply_chain=_full_supply_chain(),
+            deployment=_full_deployment(), permission_diff=_full_permission_diff(),
         )
         assert decision.metrics_snapshot["release_approved"] is True
         assert decision.metrics_snapshot["holdout_passed"] is True

@@ -161,9 +161,11 @@ class TestPipelineIntegration:
         from quant4.common.enums import Role, Verdict
         from quant4.harness.gates import GateContext, GateEngine
         from quant4.harness.pipeline import (
+            DeploymentIsolationEvidence,
             GatePipeline,
             HoldoutEvidence,
             LaunchEvidence,
+            PermissionDiffEvidence,
             ReproEvidence,
             SupplyChainEvidence,
         )
@@ -209,6 +211,11 @@ class TestPipelineIntegration:
                 lock_valid=True, sbom_valid=True, signature_valid=True,
                 lock_hash="lh", sbom_hash="sh",
             ),
+            deployment=DeploymentIsolationEvidence(
+                topology_id="topo-1", topology_hash="th",
+                signed=True, topology_ok=True,
+            ),
+            permission_diff=PermissionDiffEvidence(has_changes=False),
         )
         assert decision.verdict is Verdict.PASS, decision.gaps
         assert decision.metrics_snapshot["strategy"]["strategy_id"] == "st1"

@@ -13,8 +13,10 @@ from quant4.common.enums import GateCode, Verdict
 from quant4.harness.gates import GateContext, GateEngine
 from quant4.harness.pipeline import (
     DataEvidence,
+    DeploymentIsolationEvidence,
     GatePipeline,
     HoldoutEvidence,
+    PermissionDiffEvidence,
 )
 from quant4.overfit.holdout import HoldoutRegistry
 
@@ -215,6 +217,13 @@ class TestHoldoutEvidence:
                 lock_hash="lh",
                 sbom_hash="sh",
             ),
+            "deployment": DeploymentIsolationEvidence(
+                topology_id="topo-1",
+                topology_hash="th",
+                signed=True,
+                topology_ok=True,
+            ),
+            "permission_diff": PermissionDiffEvidence(has_changes=False),
         }
 
     def test_not_opened_blocks(

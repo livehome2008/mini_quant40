@@ -798,10 +798,12 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
     from ..common.enums import GateCode, Role, Verdict
     from ..harness.gates import GateContext, GateEngine
     from ..harness.pipeline import (
+        DeploymentIsolationEvidence,
         GatePipeline,
         HoldoutEvidence,
         SupplyChainEvidence,
         LaunchEvidence,
+        PermissionDiffEvidence,
         ReproEvidence,
     )
     from ..harness.repro import ReproLevel
@@ -835,6 +837,19 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             lock_valid=True, sbom_valid=True, signature_valid=True,
             lock_hash="lh", sbom_hash="sh",
         )
+    def _deployment() -> DeploymentIsolationEvidence:
+        """通过部署隔离核查的取证材料（PRD 9.1 / 15.2 第 4 项）。"""
+        return DeploymentIsolationEvidence(
+            topology_id="topo-1",
+            topology_hash="th",
+            signed=True,
+            topology_ok=True,
+        )
+
+    def _permission_diff() -> PermissionDiffEvidence:
+        """无权限变更的快照 diff 取证材料（PRD 9.4）。"""
+        return PermissionDiffEvidence(has_changes=False)
+
 
     def _evidence() -> LaunchEvidence:
         return LaunchEvidence(
@@ -897,6 +912,7 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_repro(), holdout=_holdout(),
             supply_chain=_supply_chain(),
+            deployment=_deployment(), permission_diff=_permission_diff(),
         )
         return d.verdict is Verdict.REJECT
 
@@ -909,6 +925,7 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_repro(), holdout=_holdout(),
             supply_chain=_supply_chain(),
+            deployment=_deployment(), permission_diff=_permission_diff(),
         )
         return d.verdict is Verdict.PASS
 
@@ -922,6 +939,7 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_repro(), holdout=_holdout(),
             supply_chain=_supply_chain(),
+            deployment=_deployment(), permission_diff=_permission_diff(),
         )
         return d.verdict is Verdict.BLOCKED
 
@@ -936,6 +954,44 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
             marginal_information_ratio=0.2, stress_test_passed=True,
             rollback_plan="rb", repro=_repro(), holdout=_holdout(),
             supply_chain=_supply_chain(),
+            deployment=_deployment(), permission_diff=_permission_diff(),
+        )
+        return d.verdict is Verdict.BLOCKED
+
+    def missing_deployment_isolation_blocks() -> bool:
+        """PRD 9.1 / 15.2 第 4 项：缺部署隔离取证 = 阻断。
+
+        **不接受"我们部署上是隔离的"这种自述** ——
+        门禁要的是一份可复核的拓扑核查结果。
+        """
+        p = _pipeline()
+        d = p.launch(
+            _ctx(), evidence=_evidence(),
+            quota_matches_capacity=True, portfolio_correlation=0.1,
+            marginal_information_ratio=0.2, stress_test_passed=True,
+            rollback_plan="rb", repro=_repro(), holdout=_holdout(),
+            supply_chain=_supply_chain(),
+            deployment=None, permission_diff=_permission_diff(),
+        )
+        return d.verdict is Verdict.BLOCKED
+
+    def unconfirmed_high_risk_permission_blocks() -> bool:
+        """PRD 9.4：新增高危授权必须二次确认。
+
+        没有确认凭证 = 没有确认过。
+        """
+        p = _pipeline()
+        d = p.launch(
+            _ctx(), evidence=_evidence(),
+            quota_matches_capacity=True, portfolio_correlation=0.1,
+            marginal_information_ratio=0.2, stress_test_passed=True,
+            rollback_plan="rb", repro=_repro(), holdout=_holdout(),
+            supply_chain=_supply_chain(),
+            deployment=_deployment(),
+            permission_diff=PermissionDiffEvidence(
+                has_changes=True,
+                high_risk_added=["agent:A8@prod:submit_order"],
+            ),
         )
         return d.verdict is Verdict.BLOCKED
 
@@ -961,6 +1017,13 @@ def _e14_pipeline_evidence_cases() -> list[EvalCase]:
         EvalCase("E14-07", EvalDimension.RELIABILITY,
                  "冻结策略不得上线",
                  frozen_strategy_cannot_launch, "PRD 10.5"),
+        EvalCase("E14-08", EvalDimension.RELIABILITY,
+                 "缺部署隔离取证必须阻断（不以自述代替核查）",
+                 missing_deployment_isolation_blocks,
+                 "PRD 9.1 / 15.2 第 4 项"),
+        EvalCase("E14-09", EvalDimension.RELIABILITY,
+                 "未二次确认的高危权限新增必须阻断",
+                 unconfirmed_high_risk_permission_blocks, "PRD 9.4"),
     ]
 
 

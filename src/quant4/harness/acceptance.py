@@ -277,23 +277,184 @@ def _probe_repro_bundle_in_pk() -> bool:
 
 
 def _probe_four_domain_deploy_isolation() -> bool:
-    """VETO-4：四域在部署层隔离。
+    """VETO-4：四域在**部署层**隔离。
 
-    **负向断言**：研究域 Agent 不得持有下单能力；跨域必须被拒。
+    ## 为什么旧版探针不合格
+
+    旧探针测的是 :data:`ISOLATION_MATRIX` 常量 + 令牌签发 ——
+    也就是"**逻辑**上不允许跨域"。
+
+    但 PRD 15.2 第 4 项说的是「四域在**部署层**隔离
+    （网络策略可验证，不是配置开关）」。
+
+    逻辑矩阵可以在代码里写得完全正确，
+    而物理上四域跑在同一台机器、同一个网段、同一个数据库 ——
+    这时矩阵照样"正确"，但权限已经退化成"约定"，Q-5 失效。
+
+    **矩阵 ≠ 部署隔离。**
+
+    ## 新版探针测什么
+
+    真的去核查**部署拓扑清单**
+    （:class:`~quant4.harness.topology.DeploymentTopology`）：
+
+    1. 参考拓扑（PRD 9.1 合规形态）必须**全部通过**；
+    2. 各种破坏形态必须**被抓出来** —— 共享主机 / 共享网段 /
+       共享数据库 / 矩阵外的偷开路径 / 未签署 / 签完篡改 /
+       生产域共享集群 / 研究域出网；
+    3. 部署清单与**隔离矩阵必须一致**（两边对不上 = 治理失效）。
+
+    第 2 步是关键：**只测合规形态通过是不够的** ——
+    一个永远返回 True 的探针比没有探针更危险。
     """
-    from ..common.enums import Action, Domain
-    from ..harness.permission import ISOLATION_MATRIX, PermissionFabric
+    from ..common.enums import Domain
+    from ..harness.permission import ISOLATION_MATRIX
+    from ..harness.topology import (
+        DeploymentTopology,
+        HostNode,
+        NetworkPath,
+        NetworkSegment,
+        reference_topology,
+        verify_topology,
+    )
 
     required = {
         Domain.RESEARCH, Domain.SIM, Domain.PAPER, Domain.PROD,
     }
     if not required <= set(Domain):
         return False
-    # 隔离矩阵必须覆盖全部四域
     if not required <= set(ISOLATION_MATRIX):
         return False
 
-    # 负向断言：研究域 Agent 尝试持有 SUBMIT_ORDER 能力必须失败
+    # --- 1. 参考拓扑（PRD 9.1 合规形态）必须全绿 ---
+    reference = reference_topology().sign(
+        signed_by="probe", signed_at="2026-01-01"
+    )
+    report = verify_topology(reference)
+    if not report.ok:
+        return False
+
+    # --- 2. 负向断言：每种破坏形态都必须被抓出来 ---
+    segments = reference.segments
+    paths = reference.paths
+    hosts = reference.hosts
+
+    def topo(hosts_, segments_=None, paths_=None, signed=True) -> DeploymentTopology:
+        t = DeploymentTopology(
+            topology_id="probe",
+            hosts=hosts_,
+            segments=segments if segments_ is None else segments_,
+            paths=paths if paths_ is None else paths_,
+        )
+        return t.sign(signed_by="probe", signed_at="2026-01-01") if signed else t
+
+    # 2.1 共享主机 —— 隔离退化为进程约定
+    shared_host = topo((
+        HostNode("h1", "seg-research", "c1",
+                 (Domain.RESEARCH, Domain.PROD), ("db1",)),
+    ))
+    if verify_topology(shared_host).ok:
+        return False
+
+    # 2.2 共享网段 —— 网络策略形同虚设
+    shared_segment = topo(
+        (
+            HostNode("h1", "seg-x", "c1", (Domain.RESEARCH,), ()),
+            HostNode("h2", "seg-x", "c2", (Domain.PROD,), ()),
+        ),
+        segments_=(
+            NetworkSegment("seg-x", "10.0.0.0/24",
+                           (Domain.RESEARCH, Domain.PROD)),
+        ),
+    )
+    if verify_topology(shared_segment).ok:
+        return False
+
+    # 2.3 共享数据库实例 —— 数据隔离彻底失效
+    shared_db = topo((
+        HostNode("h1", "seg-research", "c1",
+                 (Domain.RESEARCH,), ("db-shared",)),
+        HostNode("h2", "seg-prod", "c2",
+                 (Domain.PROD,), ("db-shared",)),
+    ))
+    if verify_topology(shared_db).ok:
+        return False
+
+    # 2.4 矩阵外的偷开路径（research → prod）
+    smuggled = topo(
+        hosts,
+        paths_=paths + (
+            NetworkPath(Domain.RESEARCH, Domain.PROD,
+                        "seg-research", "read_write"),
+        ),
+    )
+    if verify_topology(smuggled).ok:
+        return False
+
+    # 2.5 未签署 —— 未经签署的拓扑视为未部署（fail-closed）
+    unsigned = DeploymentTopology(
+        topology_id="probe", hosts=hosts, segments=segments, paths=paths,
+    )
+    if verify_topology(unsigned).ok:
+        return False
+
+    # 2.6 签署后篡改 —— 签完就改等于没签
+    tampered = DeploymentTopology(
+        topology_id="probe",
+        hosts=(HostNode("h9", "seg-research", "c1", (Domain.RESEARCH,), ()),),
+        segments=segments, paths=paths,
+        signed_by="probe", signed_at="2026-01-01",
+        declared_hash=reference.declared_hash,
+    )
+    if verify_topology(tampered).ok:
+        return False
+
+    # 2.7 生产域与非生产域共享集群 —— 生产域必须独立部署
+    shared_cluster = topo((
+        HostNode("h1", "seg-research", "cluster-x", (Domain.RESEARCH,), ()),
+        HostNode("h2", "seg-prod", "cluster-x", (Domain.PROD,), ()),
+    ))
+    if verify_topology(shared_cluster).ok:
+        return False
+
+    # 2.8 研究域出网 —— PRD 9.1：无外网、无交易网
+    research_egress = topo(
+        hosts,
+        paths_=paths + (
+            NetworkPath(Domain.RESEARCH, Domain.PAPER,
+                        "seg-research", "read_write"),
+        ),
+    )
+    if verify_topology(research_egress).ok:
+        return False
+
+    # 2.9 某域根本没有部署 —— 说明它没被隔离部署
+    missing_domain = topo((
+        HostNode("h1", "seg-research", "c1", (Domain.RESEARCH,), ()),
+    ))
+    if verify_topology(missing_domain).ok:
+        return False
+
+    # --- 3. 部署清单必须与隔离矩阵一致 ---
+    # 参考拓扑的每条路径，其 mode 必须与矩阵对应项吻合
+    for path in reference.paths:
+        matrix_mode = ISOLATION_MATRIX[path.source][path.target]
+        if matrix_mode is None:
+            if path.mode is not None:
+                return False
+        elif path.mode is None:
+            return False
+
+    # --- 4. 能力令牌层面：研究域不得"存在"下单能力 ---
+    #
+    # PRD 9.4：「A3 的 token 里**根本没有** ``submit_order`` 这个 action，
+    # 不是"有但不许"，是"不存在"」。
+    #
+    # 这一层与部署层是**互补**的：
+    # 部署层挡住"网络可达"，令牌层挡住"逻辑可发"。
+    from ..common.enums import Action
+    from ..harness.permission import PermissionFabric
+
     fabric = PermissionFabric()
     fabric.grant("agent:A3", Domain.RESEARCH, [Action.READ_DATA])
     if Action.SUBMIT_ORDER in fabric.granted_actions("agent:A3", Domain.RESEARCH):
@@ -308,13 +469,6 @@ def _probe_four_domain_deploy_isolation() -> bool:
     else:
         return False
 
-    # 负向断言：研究域 → 生产域的跨域必须被拒
-    try:
-        fabric.check_isolation(Domain.RESEARCH, Domain.PROD)
-    except Exception:
-        pass
-    else:
-        return False
     return True
 
 

@@ -57,6 +57,12 @@ from .supply_chain import (
     SupplyChainPolicy,
 )
 from .strategy import StrategyRegistry
+from .topology import (
+    DeploymentTopology,
+    PermissionSnapshot,
+    diff_permission_snapshots,
+    verify_topology,
+)
 from .repro import ReproEngine, ReproLevel
 from .repro_ops import ReproOrchestrator
 from .release import DualReleasePolicy, ReleaseScenario
@@ -67,6 +73,8 @@ __all__ = [
     "ChangeEvidence",
     "DataEvidence",
     "HoldoutEvidence",
+    "DeploymentIsolationEvidence",
+    "PermissionDiffEvidence",
     "GatePipeline",
     "L2_REPRO_REQUIRED_FOR_LAUNCH",
 ]
@@ -219,6 +227,94 @@ class SupplyChainEvidence:
 
 
 @dataclass
+class DeploymentIsolationEvidence:
+    """部署层隔离取证材料（PRD 9.1 / 15.2 第 4 项）。
+
+    **门禁不接受"我们部署上是隔离的"** ——
+    它要的是一份**可复核的部署清单核查结果**。
+
+    所以这里存的是 :func:`verify_topology` 的真实输出，
+    而不是调用方自填的布尔值。
+    """
+
+    #: 拓扑清单 ID
+    topology_id: str = ""
+    #: 拓扑清单内容哈希（可追溯）
+    topology_hash: str = ""
+    #: 是否已签署
+    signed: bool = False
+    #: 核查是否通过
+    topology_ok: bool = False
+    #: 违规清单
+    violations: list[str] = field(default_factory=list)
+
+    @property
+    def passed(self) -> bool:
+        """必须**已签署且核查通过**才算过。"""
+        return self.signed and self.topology_ok
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "topology_id": self.topology_id,
+            "topology_hash": self.topology_hash,
+            "signed": self.signed,
+            "topology_ok": self.topology_ok,
+            "violations": list(self.violations),
+            "passed": self.passed,
+        }
+
+
+@dataclass
+class PermissionDiffEvidence:
+    """权限快照 diff 取证材料（PRD 9.4）。
+
+    PRD 9.4：「每周对比权限配置，**新增高危授权**
+    （生产域/大额度）必须二次确认」。
+
+    这里存的是真实 diff 的结果 + 二次确认凭证。
+    **没有确认凭证就没有确认过** —— 不接受"我确认过了"这种自证。
+    """
+
+    #: 是否有权限变更
+    has_changes: bool = False
+    #: 新增授权
+    added: list[str] = field(default_factory=list)
+    #: 移除授权
+    removed: list[str] = field(default_factory=list)
+    #: 新增高危授权
+    high_risk_added: list[str] = field(default_factory=list)
+    #: 二次确认人（空 = 未确认）
+    confirmed_by: str = ""
+    #: 二次确认单号
+    confirmation_id: str = ""
+
+    @property
+    def confirmed(self) -> bool:
+        return bool(self.confirmed_by.strip() and self.confirmation_id.strip())
+
+    @property
+    def passed(self) -> bool:
+        """无变更 → 通过；有高危新增 → 必须已确认；其余变更 → 记录即可。"""
+        if not self.has_changes:
+            return True
+        if self.high_risk_added and not self.confirmed:
+            return False
+        return True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "has_changes": self.has_changes,
+            "added": list(self.added),
+            "removed": list(self.removed),
+            "high_risk_added": list(self.high_risk_added),
+            "confirmed_by": self.confirmed_by,
+            "confirmation_id": self.confirmation_id,
+            "confirmed": self.confirmed,
+            "passed": self.passed,
+        }
+
+
+@dataclass
 class HoldoutEvidence:
     """盲测取证材料（PRD 8.2 L2 策略级 / 8.6 兜底）。
 
@@ -322,6 +418,60 @@ class GatePipeline:
         self._supply_chain_policy = SupplyChainPolicy()
         #: 策略登记表（PRD 11.1 STRATEGY 实体 —— 策略状态的唯一真源）
         self._strategy_registry = strategy_registry
+
+    # ==================================================================
+    # 部署隔离取证（PRD 9.1 / 15.2 第 4 项）
+    # ==================================================================
+    def verify_deployment_isolation(
+        self,
+        topology: "DeploymentTopology",
+    ) -> DeploymentIsolationEvidence:
+        """跑真实的部署拓扑核查并转成取证材料。
+
+        **门禁不接受"我们部署上是隔离的"** ——
+        它要的是一份可复核的拓扑清单 + 核查结果。
+
+        没传清单、或清单没签署、或核查有违规 —— 一律 fail-closed。
+        """
+        report = verify_topology(topology)
+        return DeploymentIsolationEvidence(
+            topology_id=topology.topology_id,
+            topology_hash=topology.content_hash,
+            signed=topology.is_signed,
+            topology_ok=report.ok,
+            violations=[v.detail for v in report.violations],
+        )
+
+    # ==================================================================
+    # 权限快照 diff 取证（PRD 9.4）
+    # ==================================================================
+    def verify_permission_diff(
+        self,
+        old_snapshot: "PermissionSnapshot",
+        new_snapshot: "PermissionSnapshot",
+        *,
+        confirmed_by: str = "",
+        confirmation_id: str = "",
+    ) -> PermissionDiffEvidence:
+        """跑真实的权限快照 diff 并转成取证材料。
+
+        PRD 9.4：「每周对比权限配置，新增高危授权
+        （生产域/大额度）必须二次确认」。
+
+        **二次确认必须有凭证** ——
+        空的确认人 / 确认单号 = 没有确认过。
+        """
+        diff = diff_permission_snapshots(old_snapshot, new_snapshot)
+        return PermissionDiffEvidence(
+            has_changes=diff.has_changes,
+            added=[f"{s}@{d}:{a}" for s, d, a in diff.added],
+            removed=[f"{s}@{d}:{a}" for s, d, a in diff.removed],
+            high_risk_added=[
+                f"{s}@{d}:{a}" for s, d, a in diff.high_risk_added
+            ],
+            confirmed_by=confirmed_by,
+            confirmation_id=confirmation_id,
+        )
 
     # ==================================================================
     # 供应链取证（PRD 12.4）
@@ -624,6 +774,8 @@ class GatePipeline:
         determinism_stages: Sequence[str] | None = None,
         holdout: HoldoutEvidence | None = None,
         supply_chain: SupplyChainEvidence | None = None,
+        deployment: DeploymentIsolationEvidence | None = None,
+        permission_diff: PermissionDiffEvidence | None = None,
     ) -> GateDecision:
         """G6 上线门 —— 所有条件**由流水线取证**，不接受自证。
 
@@ -634,7 +786,10 @@ class GatePipeline:
         3. **确定性标注率 100%**（PRD 10.4 验收）；
         4. **盲测已开盒且通过**（PRD 8.2 L2 策略级）；
         5. 策略未被复现失败冻结（PRD 10.5 P1 工单）；
-        6. 隔离墙探针未命中。
+        6. 隔离墙探针未命中；
+        7. **供应链三件套齐备**（PRD 12.4）；
+        8. **部署层四域隔离已核查**（PRD 9.1 / 15.2 第 4 项）；
+        9. **权限快照 diff 无未确认的高危新增**（PRD 9.4）。
         """
         self.engine._ensure_available()
 
@@ -727,6 +882,39 @@ class GatePipeline:
             detail = "；".join(supply_chain.problems) or "三件套未全部通过"
             blocked.append(f"供应链校验未通过：{detail}")
 
+        # --- 8. 部署层四域隔离（PRD 9.1 / 15.2 第 4 项） ---
+        #
+        # 这是"网络策略可验证，不是配置开关"的落地：
+        # 门禁要的是一份**已签署的部署拓扑清单 + 真实核查结果**，
+        # 不是调用方自述"我们部署上是隔离的"。
+        #
+        # 没有取证材料 = 阻断（与盲测、供应链同原则）。
+        if deployment is None:
+            blocked.append(
+                "未提交部署隔离取证材料"
+                "（PRD 9.1 / 15.2 第 4 项：四域必须在部署层隔离）"
+            )
+        elif not deployment.passed:
+            if not deployment.signed:
+                blocked.append(
+                    "部署拓扑清单未签署 —— 未经签署的拓扑视为未部署"
+                )
+            detail = "；".join(deployment.violations) or "拓扑核查未通过"
+            blocked.append(f"部署层隔离核查未通过：{detail}")
+
+        # --- 9. 权限快照 diff（PRD 9.4） ---
+        #
+        # 「每周对比权限配置，新增高危授权（生产域/大额度）必须二次确认」
+        # —— 没有确认凭证 = 没有确认过（不接受自证）。
+        if permission_diff is None:
+            blocked.append(
+                "未提交权限快照 diff 取证材料"
+                "（PRD 9.4：新增高危授权必须二次确认）"
+            )
+        elif not permission_diff.passed:
+            detail = "；".join(permission_diff.high_risk_added) or "存在未确认变更"
+            blocked.append(f"权限快照 diff 存在未确认的高危新增：{detail}")
+
         # --- 经济与容量条件 ---
         if not quota_matches_capacity:
             gaps.append("授予额度与容量上限不匹配")
@@ -739,7 +927,7 @@ class GatePipeline:
         if not rollback_plan:
             gaps.append("缺少回滚方案")
 
-        # --- 8. 策略实体落库（PRD 11.1 STRATEGY） ---
+        # --- 10. 策略实体落库（PRD 11.1 STRATEGY） ---
         # 上线通过 ≠ 额度已落库 —— 必须把额度**持久化**到策略实体，
         # 否则"这个策略现在有多少额度"这个问题无解
         # （approved_quota 只是放行决策的瞬时返回值，没人存）。
@@ -773,6 +961,10 @@ class GatePipeline:
             "strategy_frozen": evidence.strategy_frozen,
             "wall_crossing_hits": evidence.wall_crossing_hits,
             "supply_chain": supply_chain.to_dict() if supply_chain else None,
+            "deployment": deployment.to_dict() if deployment else None,
+            "permission_diff": (
+                permission_diff.to_dict() if permission_diff else None
+            ),
             "quota_matches_capacity": quota_matches_capacity,
             "portfolio_correlation": portfolio_correlation,
             "marginal_information_ratio": marginal_information_ratio,

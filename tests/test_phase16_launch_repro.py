@@ -349,6 +349,7 @@ class TestPipelineDelegation:
             repro=_repro_evidence({ReproLevel.L2_DAILY}),
             holdout=_holdout(),
             supply_chain=_supply_chain(),
+            deployment=_deployment(), permission_diff=_permission_diff(),
         )
         assert decision.verdict.value != "BLOCKED"
 
@@ -385,6 +386,7 @@ class TestPipelineDelegation:
             repro=_repro_evidence({ReproLevel.L1_RESULT}),
             holdout=_holdout(),
             supply_chain=_supply_chain(),
+            deployment=_deployment(), permission_diff=_permission_diff(),
         )
         assert pipeline_decision.verdict.value == "BLOCKED"
         assert any("L2" in g for g in pipeline_decision.gaps)
@@ -430,6 +432,23 @@ def _supply_chain():
         lock_hash="lh",
         sbom_hash="sh",
     )
+
+
+def _deployment():
+    """通过部署隔离核查的取证材料（PRD 9.1 / 15.2 第 4 项）。"""
+    from quant4.harness.pipeline import DeploymentIsolationEvidence
+
+    return DeploymentIsolationEvidence(
+        topology_id="topo-1", topology_hash="th",
+        signed=True, topology_ok=True,
+    )
+
+
+def _permission_diff():
+    """无权限变更的快照 diff 取证材料（PRD 9.4）。"""
+    from quant4.harness.pipeline import PermissionDiffEvidence
+
+    return PermissionDiffEvidence(has_changes=False)
 
 
 def _repro_evidence(levels):
