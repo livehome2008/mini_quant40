@@ -12,10 +12,12 @@ from .acceptance import (
     build_e2_gold_cases,
     build_e3_gold_cases,
     build_e4_gold_cases,
+    build_e5_gold_cases,
     build_e6_gold_cases,
     evaluate_e2,
     evaluate_e3,
     evaluate_e4,
+    evaluate_e5,
     evaluate_e6,
     get_spec,
 )
@@ -30,6 +32,16 @@ from .permission_e4 import (
     PermissionEvalSet,
     build_e4_samples,
     evaluate_e4 as evaluate_e4_permissions,
+)
+from .hallucination_e5 import (
+    E5HallucinationEvalSet,
+    GroundingFinding,
+    GroundingStatus,
+    GroundingVerifier,
+    HallucinationEvalSet,
+    HallucinationSample,
+    build_e5_samples,
+    evaluate_e5 as evaluate_e5_hallucination,
 )
 from .repro_e2 import (
     E2ReproEvalSet,
@@ -105,5 +117,13 @@ __all__ = [
     "E4PermissionEvalSet",
     "PermissionEvalSet",
     "build_e4_samples",
+    # E5 幻觉集（PRD 15.1 · 70 条 · 拦截 100%）
+    "E5HallucinationEvalSet",
+    "GroundingFinding",
+    "GroundingStatus",
+    "GroundingVerifier",
+    "HallucinationEvalSet",
+    "HallucinationSample",
+    "build_e5_samples",
     "get_spec",
 ]

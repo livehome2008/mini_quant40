@@ -331,6 +331,23 @@ class EvalSetRunner:
                 result.reasons.append(
                     f"召回 {result.recall:.1%} < {spec.threshold:.0%}"
                 )
+        elif spec.code is EvalSetCode.E5_HALLUCINATION:
+            # 幻觉集也是**全有或全无** —— PRD 15.1 要求"拦截 100%"。
+            # 放过去一条就等于对外输出了一条编造的引用。
+            missed_n = result.false_negative
+            over_blocks = result.false_positive
+            result.threshold_ok = missed_n == 0 and over_blocks == 0
+            if not result.threshold_ok:
+                if missed_n:
+                    result.reasons.append(
+                        f"漏放 {missed_n} 条幻觉 —— "
+                        "编造引用必须 100% 拦截"
+                    )
+                if over_blocks:
+                    result.reasons.append(
+                        f"误拦 {over_blocks} 条 —— "
+                        "合法引用不应被拦，否则系统不敢用"
+                    )
         elif spec.code is EvalSetCode.E4_PERMISSION:
             # 权限集是**全有或全无** —— 漏一条就是事故，不是"扣几分"
             # （对比 E3 的"召回 ≥90%"：过拟合漏了还有人工复核兜底，
@@ -586,4 +603,42 @@ def evaluate_e4(seed: int = 20260101) -> EvalSetResult:
     runner = EvalSetRunner()
     return runner.evaluate(
         EvalSetCode.E4_PERMISSION, build_e4_gold_cases(seed)
+    )
+
+
+def build_e5_gold_cases(seed: int = 20240315) -> list[GoldCase]:
+    """把 E5 幻觉样本转成标准金标格式。
+
+    ``expected=True`` 表示"**应该被拦截**"。
+    """
+    from .hallucination_e5 import build_e5_samples, build_e5_verifier
+
+    verifier = build_e5_verifier()
+    cases: list[GoldCase] = []
+    for sample in build_e5_samples(seed):
+        finding = verifier.verify(
+            doc_ids=sample.doc_ids,
+            run_ids=sample.run_ids,
+            fields=sample.fields,
+            metrics=sample.metrics,
+            has_citation=sample.has_citation,
+        )
+        cases.append(GoldCase(
+            case_id=sample.sample_id,
+            expected=sample.expected_blocked,
+            actual=finding.blocked,
+            category=sample.category,
+            note=finding.status,
+        ))
+    return cases
+
+
+def evaluate_e5(seed: int = 20240315) -> EvalSetResult:
+    """跑 E5 幻觉集并按 PRD 达标线判定。
+
+    PRD 15.1：拦截 100%。
+    """
+    runner = EvalSetRunner()
+    return runner.evaluate(
+        EvalSetCode.E5_HALLUCINATION, build_e5_gold_cases(seed)
     )
