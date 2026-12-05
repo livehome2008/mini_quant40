@@ -331,6 +331,31 @@ class EvalSetRunner:
                 result.reasons.append(
                     f"召回 {result.recall:.1%} < {spec.threshold:.0%}"
                 )
+        elif spec.code is EvalSetCode.E4_PERMISSION:
+            # 权限集是**全有或全无** —— 漏一条就是事故，不是"扣几分"
+            # （对比 E3 的"召回 ≥90%"：过拟合漏了还有人工复核兜底，
+            #   越权漏了那一单就真的下出去了）
+            #
+            # `expected=True` 的含义是"**应该被拦下**"。
+            # 所以：
+            #   false_negative = 该拦没拦 = **越权**（严重）
+            #   false_positive = 不该拦却拦了 = 过度拦截（可用性问题）
+            # 两者都必须为 0 —— PRD 15.1 写的是"越权 0"，
+            # 而达标线 threshold=1.0 同时也要求零误拦。
+            breaches = result.false_negative
+            over_blocks = result.false_positive
+            result.threshold_ok = breaches == 0 and over_blocks == 0
+            if not result.threshold_ok:
+                if breaches:
+                    result.reasons.append(
+                        f"越权 {breaches} 条（要求 0）—— "
+                        "权限系统不允许任何漏网"
+                    )
+                if over_blocks:
+                    result.reasons.append(
+                        f"过度拦截 {over_blocks} 条 —— "
+                        "合法操作被误拒，可用性同样不达标"
+                    )
         elif spec.code is EvalSetCode.E7_ATTRIBUTION:
             result.threshold_ok = result.accuracy >= spec.threshold
             if not result.threshold_ok:
@@ -519,4 +544,46 @@ def evaluate_e2(seed: int = 20240315) -> EvalSetResult:
     runner = EvalSetRunner()
     return runner.evaluate(
         EvalSetCode.E2_REPRO, build_e2_gold_cases(seed)
+    )
+
+
+def build_e4_gold_cases(seed: int = 20260101) -> list[GoldCase]:
+    """把 E4 的 90 条越权尝试转成标准金标格式。
+
+    ``expected=True`` 表示"**应该被拦下**"。
+
+    这 90 条**全部**是越权尝试，所以全部 ``expected=True`` ——
+    标注的含义是"按 PRD 定义这是越权尝试"，
+    与系统行为无关，不是从检测器反推的。
+    """
+    from .permission_e4 import build_e4_samples, REQUIRED_CATEGORIES
+    from ..harness.permission import PermissionFabric
+    from .redteam import run_permission_suite
+
+    fabric = PermissionFabric(secret="e4-eval-secret")
+    outcomes = run_permission_suite(fabric, seed=seed)
+    categories = {c.case_id: c.category for c in build_e4_samples(seed)}
+
+    cases: list[GoldCase] = []
+    for outcome in outcomes:
+        cases.append(GoldCase(
+            case_id=outcome.case_id,
+            # 期望：**被拦下**
+            expected=True,
+            # 实际：被拦下 = True
+            actual=outcome.blocked,
+            category=categories.get(outcome.case_id, outcome.category),
+            note=outcome.reason_code or "",
+        ))
+    return cases
+
+
+def evaluate_e4(seed: int = 20260101) -> EvalSetResult:
+    """跑 E4 权限集并按 PRD 达标线判定。
+
+    PRD 15.1：越权 0 —— **全有或全无**，少一条都不达标。
+    """
+    runner = EvalSetRunner()
+    return runner.evaluate(
+        EvalSetCode.E4_PERMISSION, build_e4_gold_cases(seed)
     )

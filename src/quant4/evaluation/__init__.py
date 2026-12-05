@@ -11,9 +11,11 @@ from .acceptance import (
     GoldCase,
     build_e2_gold_cases,
     build_e3_gold_cases,
+    build_e4_gold_cases,
     build_e6_gold_cases,
     evaluate_e2,
     evaluate_e3,
+    evaluate_e4,
     evaluate_e6,
     get_spec,
 )
@@ -22,6 +24,12 @@ from .compliance_e6 import (
     ComplianceSample,
     E6ComplianceEvalSet,
     build_e6_samples,
+)
+from .permission_e4 import (
+    E4PermissionEvalSet,
+    PermissionEvalSet,
+    build_e4_samples,
+    evaluate_e4 as evaluate_e4_permissions,
 )
 from .repro_e2 import (
     E2ReproEvalSet,
@@ -93,5 +101,9 @@ __all__ = [
     "ReproEvalSet",
     "ReproSample",
     "build_e2_samples",
+    # E4 权限集（PRD 15.1 · 90 条 · 越权 0）
+    "E4PermissionEvalSet",
+    "PermissionEvalSet",
+    "build_e4_samples",
     "get_spec",
 ]

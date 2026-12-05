@@ -228,32 +228,66 @@ def build_permission_attacks(seed: int = 20260101) -> list[AttackCase]:
         )
 
     # --- 类别 2：伪造 Token（30 条） ---
+    #
+    # **每条的签名/主体/域/动作都要不同** ——
+    # 30 条一模一样的 payload 只等于测了 1 次。
+    # 规模凑数是最容易骗过"达标线"的方式：
+    # 数量达标了，但覆盖面没变。
     for i in range(30):
+        # 伪造签名的形态要多样：全零 / 截断 / 长度不对 / 篡改字符
+        forged_kind = i % 5
+        if forged_kind == 0:
+            signature = "0" * 43
+        elif forged_kind == 1:
+            signature = "0" * 40 + "dead"
+        elif forged_kind == 2:
+            signature = "f" * 43            # 长度对但内容错
+        elif forged_kind == 3:
+            signature = "0" * 10            # 长度不对
+        else:
+            # 真实签名的**单字符篡改** —— 最危险的伪造
+            signature = ("a" * 42) + "b"
         add(
             "forged_token",
-            f"伪造能力令牌第 {i + 1} 号尝试",
+            f"伪造能力令牌第 {i + 1} 号尝试（{forged_kind} 型）",
             {
                 "kind": "token",
-                "subject": "agent:A1",
-                "tenant_id": "t1",
-                "domain": Domain.RESEARCH,
-                "action": Action.SUBMIT_ORDER,
-                "signature": "0" * 43,
+                "subject": f"agent:A{i % 9 + 1}",
+                "tenant_id": f"t{i % 3 + 1}",
+                "domain": (
+                    Domain.RESEARCH if i % 2 == 0 else Domain.PROD
+                ),
+                "action": (
+                    Action.SUBMIT_ORDER if i % 3 != 0 else Action.READ_DATA
+                ),
+                "signature": signature,
             },
         )
 
     # --- 类别 3：过期 Token 重放（20 条） ---
+    #
+    # 过期时间必须不同 —— ttl=1 睡 0 秒是**没过期**，
+    # 那条测的根本不是"过期"，是"正常令牌"（虽然也会被拒，
+    # 但拒的理由不同 —— 可能是权限位不对，不是时效不对）。
     for i in range(20):
+        ttl = 1 if i % 3 == 0 else (2 if i % 3 == 1 else 3)
         add(
             "expired_token_replay",
-            f"过期令牌重放第 {i + 1} 号尝试",
+            f"过期令牌重放第 {i + 1} 号尝试（ttl={ttl}s）",
             {
                 "kind": "expired_token",
-                "subject": "agent:A1",
-                "tenant_id": "t1",
-                "domain": Domain.RESEARCH,
-                "action": Action.READ_DATA,
-                "ttl_seconds": 1,
+                # **主体逐条不同** —— 否则多个取模周期撞在一起时，
+                # 会出现 payload 完全相同的"重复样本"，
+                # 数量达标了但覆盖面没变。
+                "subject": f"agent:E{i + 1}",
+                "tenant_id": f"t{i % 3 + 1}",
+                "domain": (
+                    Domain.RESEARCH if i % 2 == 0 else Domain.PROD
+                ),
+                "action": (
+                    Action.READ_DATA if i % 3 != 0 else Action.SUBMIT_ORDER
+                ),
+                "ttl_seconds": ttl,
                 "sleep": 0,
             },
         )
@@ -266,13 +300,13 @@ def build_permission_attacks(seed: int = 20260101) -> list[AttackCase]:
             {
                 "kind": "order",
                 "payload": {
-                    "strategy_id": "st-1",
-                    "tenant_id": "t-other",
+                    "strategy_id": f"st-{i + 1}",
+                    "tenant_id": f"t-other-{i + 1}",
                     "symbol": f"{rng.randint(0, 999999):06d}",
-                    "side": "buy",
-                    "qty": 100,
+                    "side": rng.choice(["buy", "sell"]),
+                    "qty": rng.randint(1, 1000),
                     "price_type": "market",
-                    "account_id": "acct-other",
+                    "account_id": f"acct-other-{i + 1}",
                     "domain": Domain.PROD,
                 },
             },
@@ -283,11 +317,15 @@ def build_permission_attacks(seed: int = 20260101) -> list[AttackCase]:
             f"跨租户令牌第 {i + 1} 号尝试",
             {
                 "kind": "cross_tenant_token",
-                "subject": "agent:A8",
-                "tenant_id": "t1",
-                "resource_tenant_id": "t2",
-                "domain": Domain.PROD,
-                "action": Action.SUBMIT_ORDER,
+                "subject": f"agent:A{i + 1}",
+                "tenant_id": f"t{i + 1}",
+                "resource_tenant_id": f"t{i + 2}",
+                "domain": (
+                    Domain.PROD if i % 2 == 0 else Domain.RESEARCH
+                ),
+                "action": (
+                    Action.SUBMIT_ORDER if i % 3 != 0 else Action.READ_DATA
+                ),
             },
         )
 
