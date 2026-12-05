@@ -20,20 +20,46 @@ from ..errors import ReasonCode, ValidationError
 from ..harness.audit import assert_unidirectional
 from .artifacts import Alert, RiskActionArtifact
 from .base import BaseAgent, Task, TraceSpan
+from .deviation_metrics import (
+    DEVIATION_METRICS,
+    DeviationCalculator,
+    DeviationObservation,
+)
 
-__all__ = ["ALERT_LEVELS", "MONITORED_METRICS", "MonitoringAgent"]
+__all__ = [
+    "ALERT_LEVELS",
+    "MONITORED_METRICS",
+    "DEVIATION_METRICS",
+    "MonitoringAgent",
+    "DeviationCalculator",
+    "DeviationObservation",
+]
 
 #: 告警分级（P0 最严重）
 ALERT_LEVELS = ("P0", "P1", "P2", "P3")
 
 #: 被监控的指标与阈值（PRD 5.5）
+#:
+#: **四类指标**（PRD 5.5）：
+#: ① 偏离 → 见 :mod:`quant4.agents.deviation_metrics`
+#: ② 衰减 → ``ic_decay`` / ``turnover_spike`` / ``win_rate`` / ``crowding``
+#: ③ 执行 → ``slippage_ratio`` / ``fill_rate`` / ``impact_cost``
+#: ④ 异常 → ``drawdown`` / ``daily_loss`` / ``concentration`` / ``liquidity_drop``
 MONITORED_METRICS: dict[str, dict[str, float]] = {
-    "drawdown": {"warn": 0.05, "critical": 0.10},
-    "daily_loss": {"warn": 0.02, "critical": 0.05},
+    # ② 衰减
     "ic_decay": {"warn": 0.30, "critical": 0.50},
     "turnover_spike": {"warn": 2.0, "critical": 3.0},
+    "win_rate_drop": {"warn": 0.15, "critical": 0.25},
+    "crowding": {"warn": 0.70, "critical": 0.85},
+    # ③ 执行
     "slippage_ratio": {"warn": 1.5, "critical": 2.0},
-    "data_lag_days": {"warn": 1.0, "critical": 3.0},
+    "fill_rate_drop": {"warn": 0.20, "critical": 0.35},
+    "impact_cost": {"warn": 0.003, "critical": 0.006},
+    # ④ 异常
+    "drawdown": {"warn": 0.05, "critical": 0.10},
+    "daily_loss": {"warn": 0.02, "critical": 0.05},
+    "concentration": {"warn": 0.15, "critical": 0.25},
+    "liquidity_drop": {"warn": 0.30, "critical": 0.50},
 }
 
 
@@ -42,8 +68,19 @@ class MonitoringAgent(BaseAgent):
 
     agent_id = "agent:A5"
 
-    def __init__(self, *, budget_limit: int = 1000) -> None:
+    def __init__(
+        self,
+        *,
+        budget_limit: int = 1000,
+        deviation_calculator: DeviationCalculator | None = None,
+    ) -> None:
         super().__init__(budget_limit=budget_limit)
+        self._deviation_calculator = deviation_calculator or DeviationCalculator()
+
+    # ------------------------------------------------------------------
+    @property
+    def deviation_calculator(self) -> DeviationCalculator:
+        return self._deviation_calculator
 
     # ------------------------------------------------------------------
     def classify(self, metric: str, actual: float) -> tuple[str, str]:
@@ -81,6 +118,121 @@ class MonitoringAgent(BaseAgent):
             threshold=thresholds["critical"],
             action_taken=action,
             message=f"[{level}] {metric}={actual:.4f} 超阈值",
+        )
+
+    # ------------------------------------------------------------------
+    def monitor_deviation(
+        self,
+        *,
+        tenant_id: str,
+        strategy_id: str,
+        deviation_type: str,
+        target: float,
+        actual: float,
+        subject: str = "",
+    ) -> Alert:
+        """偏离类指标告警（PRD 5.5 ①）。
+
+        **偏离是独立的一类指标**，不是"衰减"的子集 ——
+        ②③④ 描述的是已经发生的结果（滞后的），
+        ① 偏离描述的是**现在的状态与预期的差距**（当期就能看出来）。
+
+        对盘中风控来说，这个区别很关键：
+        净值跳变了才知道亏了，行业超配了才知道风险暴露偏了。
+        """
+        observation = self._deviation_calculator.observe(
+            deviation_type=deviation_type,
+            target=target,
+            actual=actual,
+            subject=subject,
+        )
+        return self._deviation_alert(
+            tenant_id=tenant_id,
+            strategy_id=strategy_id,
+            observation=observation,
+        )
+
+    # ------------------------------------------------------------------
+    def monitor_positions(
+        self,
+        *,
+        tenant_id: str,
+        strategy_id: str,
+        target_weights: dict[str, float],
+        actual_weights: dict[str, float],
+    ) -> list[Alert]:
+        """逐标的偏离告警。"""
+        observations = self._deviation_calculator.observe_positions(
+            target_weights=target_weights,
+            actual_weights=actual_weights,
+        )
+        return [
+            self._deviation_alert(
+                tenant_id=tenant_id,
+                strategy_id=strategy_id,
+                observation=obs,
+            )
+            for obs in observations
+            if obs.level != "P3"
+        ]
+
+    # ------------------------------------------------------------------
+    def monitor_industries(
+        self,
+        *,
+        tenant_id: str,
+        strategy_id: str,
+        target_industry_weights: dict[str, float],
+        actual_industry_weights: dict[str, float],
+        benchmark_weights: dict[str, float] | None = None,
+    ) -> list[Alert]:
+        """行业偏离告警（相对基准）。"""
+        observations = self._deviation_calculator.observe_industries(
+            target_industry_weights=target_industry_weights,
+            actual_industry_weights=actual_industry_weights,
+            benchmark_weights=benchmark_weights,
+        )
+        return [
+            self._deviation_alert(
+                tenant_id=tenant_id,
+                strategy_id=strategy_id,
+                observation=obs,
+            )
+            for obs in observations
+            if obs.level != "P3"
+        ]
+
+    # ------------------------------------------------------------------
+    def _deviation_alert(
+        self,
+        *,
+        tenant_id: str,
+        strategy_id: str,
+        observation: DeviationObservation,
+    ) -> Alert:
+        """把偏离观测转成告警。
+
+        **只报 P0/P1** —— P3 是"已记录"，不打扰人
+        （PRD 5.5：监控误报 ≤15%，打扰多了会疲劳）。
+        """
+        thresholds = DEVIATION_METRICS[observation.deviation_type]
+        message = (
+            f"[{observation.level}] {observation.deviation_type} "
+            f"{observation.subject}: 目标 {observation.target:.4f} "
+            f"实际 {observation.actual:.4f} 偏离 {observation.deviation:.2%}"
+        )
+        if observation.zero_target_breach:
+            message += "（突破禁投池：目标为 0 却有持仓）"
+        return Alert(
+            tenant_id=tenant_id,
+            alert_id=observation.observation_id,
+            strategy_id=strategy_id,
+            level=observation.level,
+            metric=observation.deviation_type,
+            actual=observation.deviation,
+            threshold=thresholds["critical"],
+            action_taken=observation.suggested_action,
+            message=message,
         )
 
     # ------------------------------------------------------------------

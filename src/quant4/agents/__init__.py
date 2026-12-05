@@ -57,6 +57,12 @@ from .compliance_patterns import (
     ViolationPattern,
 )
 from .data_agent import MISSING, DataAgent, DataRequest, DataSource
+from .deviation_metrics import (
+    DEVIATION_METRICS,
+    DeviationCalculator,
+    DeviationObservation,
+    DeviationType,
+)
 from .execution_slicing import (
     ExecutionSlice,
     ExecutionSlicer,
@@ -134,6 +140,11 @@ __all__ = [
     "SlicingPlan",
     "SlicingError",
     "largest_remainder_split",
+    # A5 偏离类指标（PRD 5.5 ①）
+    "DeviationCalculator",
+    "DeviationObservation",
+    "DeviationType",
+    "DEVIATION_METRICS",
     "RetrievalAgent",
     "SimpleKeywordIndex",
     "Document",
