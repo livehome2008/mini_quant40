@@ -168,7 +168,13 @@ class TrialRegistry:
                     }
                 )
 
-        trial_index = len(self._records) + 1
+        # trial_index 必须是**真实 N 的序号**，与分母口径一致：
+        # 补录记录不占位（它本来就不是真实发生的试验），
+        # 否则"第 3 次试验"这种说法会与 total_trials() 对不上
+        # —— 而 DSR 的分母恰恰是 total_trials()。
+        # PRD 8.6：分母失真是最贵的 bug，宁可让补录记录带标记也不要污染序号。
+        # 补录用 0 表示"不属于真实 N 序列"（不占位，也不与任何真实序号冲突）。
+        trial_index = 0 if backfilled else self.total_trials() + 1
         record = TrialRecord(
             trial_id=new_id("trl"),
             hypothesis_id=hypothesis_id,

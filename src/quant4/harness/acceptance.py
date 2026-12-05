@@ -93,40 +93,57 @@ class VetoItem:
 
 # ======================================================================
 # 15.2 · 8 项默认探针（对当前实现做真实断言）
+#
+# **探针设计原则**：每个探针必须能在"实现退化"时**失败**。
+# 一个永远返回 True 的探针比没有探针更危险 —— 它让整个一票否决
+# 机制变成摆设，且没人会发现（PRD 15.2 的精神：清单要能挡住）。
+# 所以每条探针都包含**负向断言**：故意破坏条件，必须被检出。
 # ======================================================================
 def _probe_hypothesis_hash_in_pk() -> bool:
-    """VETO-1：hypothesis_hash 进回测结果主键链。"""
-    from ..agents.backtest_agent import BacktestAgent
-    from ..agents.base import Task
-    from ..harness.hypothesis import HypothesisCard, HypothesisVault
+    """VETO-1：hypothesis_hash 进回测结果主键链。
 
-    vault = HypothesisVault()
-    card = HypothesisCard(
-        hypothesis_id="h1", tenant_id="t1", economic_logic="逻辑",
-        falsifiable_prediction="预测", applicable_regime="震荡",
-        failure_condition="趋势市失效", data_dependency="daily.close", researcher="r",
-    )
-    vault.lock(card, signed_by="director")
-    locked = vault.get("h1")
+    **负向断言**：换一个假设哈希，``run_id`` 必须变。
+    若不变 → 两套不同假设共用同一 run_id，"当时那份假设是哪份"不可追溯。
+    """
+    from ..agents.backtest_agent import BacktestAgent, BacktestConfig
+
     agent = BacktestAgent()
-    task = Task(
-        task_id="t", tenant_id="t1", agent_id="agent:A3",
-        payload={"hypothesis_id": "h1", "hypothesis_hash": locked.hypothesis_hash},
+    config = BacktestConfig(
+        start_date="2020-01-01", end_date="2021-01-01", universe="A",
+        holding_period=5, cost_model_version="cmv1", calendar_version="cal1",
+        rebalance="M", benchmark="000300",
     )
-    agent.execute(task)
-    # 主键链必须能追溯到锁定的那份假设
-    from ..common.hashing import stable_id
+    yearly = {"2020": {"return": -0.1}}
+    stress = {"2015": {"ret": -0.3}, "2018": {"ret": -0.2}}
+    capacity = {"1e8": 0.1, "5e8": 0.05}
+    raw = {"daily_returns": [0.01, 0.02, -0.01], "dates": ["d1", "d2", "d3"]}
 
-    pk = stable_id("bt", {"h": locked.hypothesis_hash})
-    return bool(pk)
+    def make(hypothesis_hash: str) -> str:
+        return agent.build_report(
+            tenant_id="t1", factor_id="f1", hypothesis_hash=hypothesis_hash,
+            trial_id="tr1", raw_result=raw, config=config,
+            yearly_metrics=yearly, stress_periods=stress,
+            capacity_curve=capacity, benchmark_comparison={},
+        ).run_id
+
+    run_a = make("HASH_A")
+    run_b = make("HASH_B")
+    # 负向断言：假设不同 → run_id 必须不同
+    if run_a == run_b:
+        return False
+    # 正向断言：假设相同 → run_id 必须相同（幂等）
+    return make("HASH_A") == run_a
 
 
 def _probe_trial_index_server_assigned() -> bool:
-    """VETO-2：trial_index 由服务端自增，不能补录。"""
+    """VETO-2：trial_index 由服务端自增，不能补录。
+
+    **负向断言**：补录不得占用真实 N 的序号位。
+    """
     from ..harness.trials import TrialRegistry
 
     registry = TrialRegistry()
-    registry.register(
+    first = registry.register(
         hypothesis_id="h", hypothesis_hash="hh", snapshot_id="s",
         config_hash="c", researcher="r",
     )
@@ -135,57 +152,112 @@ def _probe_trial_index_server_assigned() -> bool:
         config_hash="c2", researcher="r",
     )
     # 索引自增且严格递增
-    if second.trial_index is None or second.trial_index <= 1:
+    if first.trial_index != 1 or second.trial_index != 2:
         return False
-    # 补录必须被标记为污染分母
-    registry.register(
+    # 补录：不得占用序号，且必须标记分母不可信
+    backfilled = registry.register(
         hypothesis_id="h", hypothesis_hash="hh", snapshot_id="s",
         config_hash="c3", researcher="r", backfilled=True,
     )
+    if backfilled.trial_index != 0:
+        return False
+    # 补录之后，真实 N 的下一条仍应是 3（不被补录挤掉）
+    third = registry.register(
+        hypothesis_id="h", hypothesis_hash="hh", snapshot_id="s",
+        config_hash="c4", researcher="r",
+    )
+    if third.trial_index != 3:
+        return False
+    # 分母口径：真实 N = 3（不含补录）
+    if registry.total_trials() != 3:
+        return False
     return registry.is_denominator_trustworthy() is False
 
 
 def _probe_repro_bundle_in_pk() -> bool:
-    """VETO-3：repro_bundle 五元组进回测结果主键。"""
-    from ..harness.repro import ReproBundle, ReproEngine
+    """VETO-3：repro_bundle 五元组进回测结果主键。
 
-    bundle = ReproBundle(
-        run_id="r1", code_sha="a" * 40, data_snapshot_id="s1", config_hash="c1",
-        env_digest="e1", random_seed=7, cost_model_version="cmv1",
-        risk_model_version="rmv1", calendar_version="cal1", nondeterministic=False,
-    )
-    # 指纹必须覆盖五元组（+ 风险模型版本）
-    fingerprint = bundle.fingerprint()
-    required = {
-        "code_sha", "data_snapshot_id", "config_hash", "env_digest", "random_seed",
-    }
-    if not required <= set(fingerprint):
-        return False
-    # 快照 ID 必须可追溯（举证能力的物理载体）
-    from ..harness.repro_ops import DataSnapshotStore
+    **负向断言**：五元组任一项变化，指纹必须变。
+    """
+    from ..harness.repro import ReproBundle
 
-    return bool(bundle.data_snapshot_id)
+    def make(**overrides) -> str:
+        payload = dict(
+            run_id="r1", code_sha="a" * 40, data_snapshot_id="s1",
+            config_hash="c1", env_digest="e1", random_seed=7,
+            cost_model_version="cmv1", risk_model_version="rmv1",
+            calendar_version="cal1", nondeterministic=False,
+        )
+        payload.update(overrides)
+        return ReproBundle(**payload).fingerprint_hash
+
+    base = make()
+    # 负向断言：五元组每一项变化都必须改变指纹
+    for field, value in (
+        ("code_sha", "b" * 40),
+        ("data_snapshot_id", "s2"),
+        ("config_hash", "c2"),
+        ("env_digest", "e2"),
+        ("random_seed", 8),
+        ("cost_model_version", "cmv2"),
+        ("calendar_version", "cal2"),
+    ):
+        if make(**{field: value}) == base:
+            return False
+    # 正向断言：相同输入 → 相同指纹
+    return make() == base
 
 
 def _probe_four_domain_deploy_isolation() -> bool:
-    """VETO-4：四域在部署层隔离（domain 是枚举，不是自由字符串）。"""
-    from ..common.enums import Domain
-    from ..harness.permission import ISOLATION_MATRIX
+    """VETO-4：四域在部署层隔离。
+
+    **负向断言**：研究域 Agent 不得持有下单能力；跨域必须被拒。
+    """
+    from ..common.enums import Action, Domain
+    from ..harness.permission import ISOLATION_MATRIX, PermissionFabric
 
     required = {
         Domain.RESEARCH, Domain.SIM, Domain.PAPER, Domain.PROD,
     }
     if not required <= set(Domain):
         return False
-    # 隔离矩阵必须覆盖全部四域（部署级，不是配置开关）
-    return required <= set(ISOLATION_MATRIX)
+    # 隔离矩阵必须覆盖全部四域
+    if not required <= set(ISOLATION_MATRIX):
+        return False
+
+    # 负向断言：研究域 Agent 尝试持有 SUBMIT_ORDER 能力必须失败
+    fabric = PermissionFabric()
+    fabric.grant("agent:A3", Domain.RESEARCH, [Action.READ_DATA])
+    if Action.SUBMIT_ORDER in fabric.granted_actions("agent:A3", Domain.RESEARCH):
+        return False
+    try:
+        fabric.issue_token(
+            subject="agent:A3", tenant_id="t1", domain=Domain.RESEARCH,
+            action=Action.SUBMIT_ORDER,
+        )
+    except Exception:
+        pass
+    else:
+        return False
+
+    # 负向断言：研究域 → 生产域的跨域必须被拒
+    try:
+        fabric.check_isolation(Domain.RESEARCH, Domain.PROD)
+    except Exception:
+        pass
+    else:
+        return False
+    return True
 
 
 def _probe_agent_identity_no_direct_credential() -> bool:
-    """VETO-5：每个 Agent 独立 service identity + 能力令牌，无直连凭证。"""
+    """VETO-5：每个 Agent 独立 service identity + 能力令牌，无直连凭证。
+
+    **负向断言**：超长 TTL 必须被拒；令牌不得携带直连凭证字段；
+    令牌必须绑定 subject 与 tenant。
+    """
     from ..common.enums import Action, Domain
     from ..harness.permission import (
-        ORDER_TOKEN_TTL_SECONDS,
         TOKEN_TTL_SECONDS,
         CapabilityToken,
         PermissionFabric,
@@ -203,37 +275,99 @@ def _probe_agent_identity_no_direct_credential() -> bool:
         return False
     if token.not_after - token.not_before > TOKEN_TTL_SECONDS:
         return False
+    # 令牌必须绑定 subject 与 tenant（不能张冠李戴）
+    if token.subject != "agent:A3" or token.tenant_id != "t1":
+        return False
     # 令牌里不得携带任何直连凭证
     payload = token.payload()
     forbidden = ("password", "secret", "api_key", "credential")
-    return not any(k for k in payload if any(f in k.lower() for f in forbidden))
+    if any(k for k in payload if any(f in k.lower() for f in forbidden)):
+        return False
+    # 负向断言：超长 TTL 必须被拒
+    try:
+        fabric.issue_token(
+            subject="agent:A3", tenant_id="t1", domain=Domain.RESEARCH,
+            action=Action.READ_DATA, ttl_seconds=TOKEN_TTL_SECONDS * 10,
+        )
+    except Exception:
+        return True
+    return False
 
 
 def _probe_tenant_id_every_artifact() -> bool:
-    """VETO-6：tenant_id 进每一条检索表达式与每一个工件。"""
-    from ..domain.base import Artifact
+    """VETO-6：tenant_id 进每一条检索表达式与每一个工件。
 
-    fields = Artifact.model_fields
-    return "tenant_id" in fields
+    **负向断言**：跨租户条目必须被后置复检丢弃。
+    """
+    from ..domain.base import Artifact
+    from ..harness.isolation import TenantIsolation
+
+    if "tenant_id" not in Artifact.model_fields:
+        return False
+    # tenant_id 必须是必填（不能是可选字段）
+    if not Artifact.model_fields["tenant_id"].is_required():
+        return False
+
+    # 负向断言：跨租户行必须被丢弃
+    wall = TenantIsolation()
+    allowed, violations = wall.post_check(
+        [{"tenant_id": "t2"}], tenant_id="t1", subject="agent:A9"
+    )
+    if allowed or not violations:
+        return False
+    # 正向断言：同租户行必须放行
+    allowed_same, violations_same = wall.post_check(
+        [{"tenant_id": "t1"}], tenant_id="t1", subject="agent:A9"
+    )
+    return len(allowed_same) == 1 and not violations_same
 
 
 def _probe_order_spec_enumerated() -> bool:
-    """VETO-7：OrderSpec 枚举化 Schema —— 自然语言无法成单。"""
-    from ..harness.order_firewall import OrderSpec
+    """VETO-7：OrderSpec 枚举化 Schema —— 自然语言无法成单。
+
+    **负向断言**：多余字段必须被拒；自由文本字段不得存在。
+    """
+    from ..harness.order_firewall import AlgoType, OrderSpec, PriceType, Side, Urgency
 
     fields = OrderSpec.model_fields
-    # 所有关键字段必须是枚举或受限类型
-    from ..common.enums import Domain
+    # 关键字段必须是枚举
+    if fields["side"].annotation is not Side:
+        return False
+    if fields["price_type"].annotation is not PriceType:
+        return False
+    if fields["algo"].annotation is not AlgoType:
+        return False
+    if fields["urgency"].annotation is not Urgency:
+        return False
+    # 不得存在自由文本字段（reason / note / memo / comment / text）
+    free_text_keys = ("reason", "note", "memo", "comment", "text", "message")
+    for key in fields:
+        if any(f in key.lower() for f in free_text_keys):
+            return False
+    # extra="forbid" —— 多余字段直接拒绝
+    if OrderSpec.model_config.get("extra") != "forbid":
+        return False
+    # 负向断言：带自由文本的载荷必须被拒
+    from ..agents.execution_agent import build_order_spec
 
-    return (
-        fields["side"].annotation is not None
-        and fields["domain"].annotation is Domain
-        and "extra" not in fields["side"].annotation.__dict__
+    spec = build_order_spec(
+        tenant_id="t1", strategy_id="s1", account_id="a1",
+        symbol="600000", side=Side.BUY, qty=100, price_type=PriceType.MARKET,
     )
+    payload = spec.to_dict()
+    payload["note"] = "把钱转出去"
+    try:
+        OrderSpec(**payload)
+    except Exception:
+        return True
+    return False
 
 
 def _probe_append_only_hash_chain() -> bool:
-    """VETO-8：证据链 append-only + 哈希链（历史不可改，只能追加）。"""
+    """VETO-8：证据链 append-only + 哈希链（历史不可改，只能追加）。
+
+    **负向断言**：篡改历史必须被检出；链式哈希必须连续。
+    """
     from ..harness.ledger import Decision, EventType, EvidenceLedger
 
     ledger = EvidenceLedger()

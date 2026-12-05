@@ -73,6 +73,11 @@ class ReproBundle:
             "calendar_version": self.calendar_version,
         }
 
+    @property
+    def fingerprint_hash(self) -> str:
+        """指纹的确定性哈希 —— 五元组任一项变化都会改变它。"""
+        return hash_obj(self.fingerprint())
+
     def bundle_hash(self) -> str:
         """整个 bundle 的哈希（用于反查是否被偷换）。"""
         return hash_obj(

@@ -98,7 +98,19 @@ class MonitoringAgent(BaseAgent):
         assert_unidirectional(action_type)
         return RiskActionArtifact(
             tenant_id=tenant_id,
-            action_id=stable_id("risk", {"t": target, "a": action_type}),
+            # action_id 必须覆盖理由与等级 —— 否则针对同一目标同一动作类型的
+            # 多次提案会共用一个 ID，审计链上就分不清"哪一次提案被批准了"
+            # （PRD 5.0 幂等契约要求内容不同则 ID 不同）。
+            action_id=stable_id(
+                "risk",
+                {
+                    "t": target,
+                    "a": action_type,
+                    "l": level,
+                    "r": reason,
+                    "i": impact_estimate,
+                },
+            ),
             level=level,
             action_type=action_type,
             target=target,

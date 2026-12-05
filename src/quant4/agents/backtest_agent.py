@@ -328,7 +328,18 @@ class BacktestAgent(BaseAgent):
 
         return BacktestReport(
             tenant_id=tenant_id,
-            run_id=stable_id("run", {"factor": factor_id, "cfg": self.config_hash(config)}),
+            # run_id 必须覆盖假设哈希 —— M1 一票否决第 1 项：
+            # "hypothesis_hash 进回测结果主键链"，否则两套不同假设下的
+            # 同因子同配置回测会共用同一个 run_id，"当时那份假设是哪份"
+            # 就再也追不回来了（HARKing 检测永久失效）。
+            run_id=stable_id(
+                "run",
+                {
+                    "factor": factor_id,
+                    "hyp": hypothesis_hash,
+                    "cfg": self.config_hash(config),
+                },
+            ),
             factor_id=factor_id,
             hypothesis_hash=hypothesis_hash,
             trial_id=trial_id,

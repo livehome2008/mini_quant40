@@ -108,7 +108,12 @@ class OrderSpec(BaseModel):
         return self
 
     def _derive_order_id(self) -> str:
-        """内容派生的确定性订单 ID。"""
+        """内容派生的确定性订单 ID。
+
+        **必须覆盖全部影响执行结果的字段** —— 漏掉一个字段就意味着
+        两笔实质不同的订单共用同一个 ID，授权绑定与用后即焚都会失效
+        （PRD 9.4 / Q-2）。
+        """
         from ..common.hashing import stable_id
 
         return stable_id(
@@ -122,6 +127,7 @@ class OrderSpec(BaseModel):
                 "price_type": self.price_type.value,
                 "limit_price": self.limit_price,
                 "algo": self.algo.value,
+                "urgency": self.urgency.value,
                 "account_id": self.account_id,
             },
         )

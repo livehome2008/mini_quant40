@@ -156,13 +156,26 @@ class DataAgent(BaseAgent):
             )
         visible = self.filter_by_publish_time(rows, as_of=request.as_of)
         payload = [dict(r) for r in visible]
+        checksum = hash_obj(payload)
         return DataSnapshot(
             tenant_id=tenant_id,
-            snapshot_id=stable_id("snap", {"req": request.request_id, "n": len(payload)}),
+            # snapshot_id 必须由**内容**派生 —— 否则同一请求取到不同数据时
+            # 会共用同一个 snapshot_id，等于让"快照不可变"变成一句空话：
+            # 后来的快照会覆盖前一个，而两者的 checksum 却不同
+            # （PRD 10.6 WORM / Q-2 复现即身份）。
+            snapshot_id=stable_id(
+                "snap",
+                {
+                    "req": request.request_id,
+                    "as_of": request.as_of,
+                    "fields": list(request.fields),
+                    "checksum": checksum,
+                },
+            ),
             as_of=request.as_of,
-            dataset_version=hash_obj(payload)[:16],
+            dataset_version=checksum[:16],
             row_count=len(payload),
-            checksum=hash_obj(payload),
+            checksum=checksum,
             pit_status="PASSED",
             fields=list(request.fields),
         )
