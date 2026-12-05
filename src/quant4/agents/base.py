@@ -30,6 +30,7 @@ from ..common.hashing import stable_id
 from ..common.utils import utc_now
 from ..domain.base import Artifact
 from ..errors import BudgetExceeded, QuantError, ReasonCode
+from ..harness.observability import ObservabilityCollector
 
 __all__ = [
     "Task",
@@ -38,6 +39,7 @@ __all__ = [
     "BaseAgent",
     "LLMBackend",
     "DeterministicLLM",
+    "EgressViolation",
 ]
 
 
@@ -62,6 +64,15 @@ class Task(BaseModel):
 # ======================================================================
 # Result
 # ======================================================================
+class EgressViolation(ValueError):
+    """span 明细含策略内容（PRD 12.4 零出网 / TA-12）。
+
+    单独一个异常类型，而不是普通 ``ValueError`` ——
+    因为它必须以 ``wall_crossing_attempt`` 这个原因码失败，
+    而不是退化成笼统的 ``internal_error``（PRD 5.0 失败显式化）。
+    """
+
+
 @dataclass
 class TraceSpan:
     """可观测 span（PRD 5.0 可观测契约）。"""
@@ -210,6 +221,13 @@ class BaseAgent:
             result = AgentResult.failed(task, exc.reason_code, str(exc), spans)
             self._results[task.task_id] = result
             return result
+        except EgressViolation as exc:
+            # span 含策略内容 —— 必须显式化，不能退化成 internal_error
+            result = AgentResult.failed(
+                task, ReasonCode.WALLCROSSING_ATTEMPT, str(exc), spans
+            )
+            self._results[task.task_id] = result
+            return result
         except Exception as exc:  # noqa: BLE001 —— 失败必须显式化
             result = AgentResult.failed(task, ReasonCode.INTERNAL_ERROR, str(exc), spans)
             self._results[task.task_id] = result
@@ -243,6 +261,12 @@ class BaseAgent:
         ok: bool = True,
         **detail: Any,
     ) -> TraceSpan:
+        # span 明细不得含策略内容 —— trace 里含持仓片段等于主动出网
+        # （PRD 12.4 零出网 / TA-12 选自托管的核心理由）。
+        try:
+            ObservabilityCollector.assert_span_detail_safe(detail)
+        except ValueError as exc:
+            raise EgressViolation(str(exc)) from exc
         span = TraceSpan(
             span_id=stable_id("span", {"tool": tool, "ts": time.time_ns()}, length=12),
             agent_id=self.agent_id,

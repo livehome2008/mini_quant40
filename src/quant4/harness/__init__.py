@@ -48,6 +48,14 @@ from .autonomy import (
     DUAL_APPROVAL_ACTIONS,
     TRADING_ACTION_TYPES,
 )
+from .classification import (
+    CLOUD_PROCESSABLE,
+    EGRESS_FORBIDDEN_MARKERS,
+    L3_CONTENT_MARKERS,
+    ClassificationPolicy,
+    ClassificationVerdict,
+    DataClassifier,
+)
 from .diagnosis import (
     STEP_ORDER,
     UNATTRIBUTABLE,
@@ -94,6 +102,15 @@ from .metrics import (
     MetricStatus,
     MetricValue,
     MetricsReport,
+)
+from .observability import (
+    SPAN_FORBIDDEN_KEYS,
+    AgentStats,
+    GateStats,
+    ObservabilityCollector,
+    ObservabilityReport,
+    PermissionStats,
+    ReproStats,
 )
 from .operations import (
     CAPACITY_STAGES,
@@ -343,4 +360,19 @@ __all__ = [
     "PreregisteredRegime",
     "STEP_ORDER",
     "UNATTRIBUTABLE",
+    # data classification (PRD 14.4)
+    "DataClassifier",
+    "ClassificationPolicy",
+    "ClassificationVerdict",
+    "L3_CONTENT_MARKERS",
+    "EGRESS_FORBIDDEN_MARKERS",
+    "CLOUD_PROCESSABLE",
+    # observability (PRD 12.5)
+    "ObservabilityCollector",
+    "ObservabilityReport",
+    "AgentStats",
+    "GateStats",
+    "ReproStats",
+    "PermissionStats",
+    "SPAN_FORBIDDEN_KEYS",
 ]

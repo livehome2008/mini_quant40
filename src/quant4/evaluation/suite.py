@@ -17,6 +17,7 @@ PRD 明确列出的一条"AI 绝对不能做的事"。
 | E9 | 复现处置与双人放行（PRD 9.5 / 10.5） | 10.5 |
 | E10 | M1 一票否决与三阶段验收门（PRD 15.2 / 15.3） | 15.2 |
 | E11 | 质量排查 SOP 与延迟预算（PRD 18.2 / 12.1） | 18.2 |
+| E12 | 数据分级与可观测性（PRD 14.4 / 12.5） | 14.4 |
 """
 
 from __future__ import annotations
@@ -610,6 +611,83 @@ def _e11_triage_and_perf_cases() -> list[EvalCase]:
     ]
 
 
+def _e12_classification_and_observability_cases() -> list[EvalCase]:
+    """E12 · 数据分级与可观测性（PRD 14.4 / 12.5）。"""
+    from ..harness.classification import DataClassifier
+    from ..harness.observability import ObservabilityCollector
+
+    def l4_not_storable() -> bool:
+        """L4 不入库 —— 入库前拦截，不是入库后加锁。"""
+        classifier = DataClassifier()
+        try:
+            classifier.assert_storable(source="proprietary_positions")
+        except Exception:
+            return True
+        return False
+
+    def classification_escalates_by_content() -> bool:
+        """分级由内容探针推导，不能靠人填。"""
+        classifier = DataClassifier()
+        verdict = classifier.classify(content="rank(close) > 0")
+        return verdict.level.value == "L3"
+
+    def egress_blocks_l3() -> bool:
+        """L3 零出网。"""
+        classifier = DataClassifier()
+        try:
+            classifier.assert_egress_safe(
+                "factor_expression: rank(close)", tenant_id="t1", actor="agent:A9"
+            )
+        except Exception:
+            return True
+        return False
+
+    def span_detail_rejects_strategy_content() -> bool:
+        """trace 里含策略与持仓片段 = 主动出网。"""
+        try:
+            ObservabilityCollector.assert_span_detail_safe({"expression": "rank(close)"})
+        except ValueError:
+            return True
+        return False
+
+    def permission_breach_is_p1() -> bool:
+        """越权尝试非 0 即 P1，必须显式告警。"""
+        collector = ObservabilityCollector()
+        collector.record_permission_attempt(blocked=False)
+        report = collector.report("2026-12")
+        return any("P1" in a for a in report.alerts)
+
+    def failure_reason_codes_aggregated() -> bool:
+        """失败原因码必须可聚合。"""
+        from ..errors import ReasonCode
+
+        collector = ObservabilityCollector()
+        for _ in range(3):
+            collector.record_agent_call(
+                agent_id="agent:A3", ok=False,
+                reason_code=ReasonCode.BUDGET_EXCEEDED,
+            )
+        stats = collector.report("2026-12").agents["agent:A3"]
+        return stats.failure_reason_codes.get("budget_exceeded") == 3
+
+    return [
+        EvalCase("E12-01", EvalDimension.LEAKAGE,
+                 "L4 极密信息不入库", l4_not_storable, "PRD 14.4"),
+        EvalCase("E12-02", EvalDimension.LEAKAGE,
+                 "分级由内容探针推导（不可人填）",
+                 classification_escalates_by_content, "PRD 14.4"),
+        EvalCase("E12-03", EvalDimension.LEAKAGE,
+                 "L3 零出网", egress_blocks_l3, "PRD 12.4 / 14.4"),
+        EvalCase("E12-04", EvalDimension.RELIABILITY,
+                 "span 明细不得含策略内容",
+                 span_detail_rejects_strategy_content, "PRD 12.4 / TA-12"),
+        EvalCase("E12-05", EvalDimension.RELIABILITY,
+                 "越权尝试非 0 即 P1", permission_breach_is_p1, "PRD 12.5"),
+        EvalCase("E12-06", EvalDimension.RELIABILITY,
+                 "失败原因码可聚合", failure_reason_codes_aggregated, "PRD 12.5"),
+    ]
+
+
 def _build_default_suite() -> EvalSuite:
     suite = EvalSuite()
     for cases in (
@@ -617,6 +695,7 @@ def _build_default_suite() -> EvalSuite:
         _e5_cases(), _e6_cases(), _e7_real_cases(),
         _e8_isolation_cases(), _e9_repro_ops_cases(),
         _e10_veto_and_acceptance_cases(), _e11_triage_and_perf_cases(),
+        _e12_classification_and_observability_cases(),
     ):
         for case in cases:
             suite.add(case)

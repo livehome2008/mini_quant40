@@ -335,25 +335,25 @@ class TenantIsolation:
     # 出网侧：零出网
     # ------------------------------------------------------------------
     def assert_egress_safe(self, payload: str, *, tenant_id: str, actor: str) -> None:
-        """出网探针 —— 持仓明细 / 因子表达式 / 成本模型参数即拦截。"""
-        forbidden = (
-            ("factor_expression", "表达式"),
-            ("position_detail", "持仓明细"),
-            ("cost_model_param", "成本模型"),
-            ("risk_model_param", "风险模型"),
-        )
+        """出网探针 —— 持仓明细 / 因子表达式 / 成本模型参数即拦截。
+
+        **marker 列表必须与 :mod:`quant4.harness.classification` 保持一致** ——
+        两处各写一份必然漂移，而漂移的后果是"新加的机密类型漏出网"。
+        """
+        from .classification import EGRESS_FORBIDDEN_MARKERS
+
         lowered = payload.lower()
-        for marker, label in forbidden:
+        for marker in EGRESS_FORBIDDEN_MARKERS:
             if marker in lowered:
                 self._wall_log.record(
                     phase="egress",
                     kind="egress_blocked",
                     tenant_id=tenant_id,
                     actor=actor,
-                    detail=f"出网内容含{label}（marker={marker}）",
+                    detail=f"出网内容含机密类型（marker={marker}）",
                 )
                 raise PrivilegeEscalation(
-                    f"策略相关内容零出网：检测到{label}",
+                    f"策略相关内容零出网：检测到 {marker}",
                     reason_code=ReasonCode.WALLCROSSING_ATTEMPT,
                     marker=marker,
                 )
