@@ -147,6 +147,25 @@ from .memory import (
     MemoryScope,
     MemoryStore,
 )
+from .rejection_library import (
+    GapMetric,
+    RejectionLibrary,
+    RejectionPattern,
+    RejectionRecord,
+    RejectionSearchResult,
+)
+from .supply_chain import (
+    Dependency,
+    DependencyLock,
+    ImageSignature,
+    KeyRing,
+    SbomBuilder,
+    SbomComponent,
+    SbomDocument,
+    SupplyChainPolicy,
+    SupplyChainReport,
+    TrustedKey,
+)
 from .resilience import (
     RTO_BUDGET_SECONDS,
     SLA_TARGETS,
@@ -484,4 +503,21 @@ __all__ = [
     "MemoryScope",
     "MemoryEntry",
     "MemoryAuditEvent",
+    # 供应链安全 (PRD 12.4)
+    "DependencyLock",
+    "Dependency",
+    "SbomBuilder",
+    "SbomDocument",
+    "SbomComponent",
+    "KeyRing",
+    "TrustedKey",
+    "ImageSignature",
+    "SupplyChainPolicy",
+    "SupplyChainReport",
+    # 驳回理由库治理 (PRD 6.9)
+    "RejectionLibrary",
+    "RejectionRecord",
+    "RejectionPattern",
+    "RejectionSearchResult",
+    "GapMetric",
 ]

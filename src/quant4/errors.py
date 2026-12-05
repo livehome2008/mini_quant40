@@ -53,6 +53,12 @@ class ReasonCode(str, Enum):
     RECOVERY_DRILL_FAILED = "recovery_drill_failed"
     SLA_VIOLATION = "sla_violation"
 
+    # --- 供应链 ---
+    SUPPLY_CHAIN_VIOLATION = "supply_chain_violation"
+    DEPENDENCY_NOT_LOCKED = "dependency_not_locked"
+    SBOM_MISMATCH = "sbom_mismatch"
+    IMAGE_SIGNATURE_INVALID = "image_signature_invalid"
+
     # --- 数据 ---
     PIT_VIOLATION = "pit_violation"
     LOOKAHEAD_VIOLATION = "lookahead_violation"

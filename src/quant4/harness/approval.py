@@ -22,6 +22,7 @@ from ..common.enums import GateCode, RejectReason
 from ..common.hashing import new_id, utc_now
 from ..common.utils import utc_now as _utc_now
 from ..errors import IllegalTransition, ReasonCode, ValidationError
+from .rejection_library import RejectionLibrary
 
 __all__ = [
     "ApprovalStatus",
@@ -104,10 +105,23 @@ class ApprovalEvent:
 class ApprovalWorkflow:
     """可恢复、可重放的审批工作流。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, structured_library: "RejectionLibrary | None" = None) -> None:
         self._tasks: dict[str, ApprovalTask] = {}
         self._events: list[ApprovalEvent] = []
         self._rejection_library: list[dict[str, Any]] = []
+        #: 结构化驳回库（PRD 6.9 要求③：驳回理由进知识库）
+        self._structured_library = structured_library
+        #: 因非结构化而被库层拒绝入库的条数 —— 治理指标
+        self._rejected_from_library = 0
+
+    @property
+    def rejected_from_library(self) -> int:
+        """被库层拒绝入库的驳回数（非结构化）。"""
+        return self._rejected_from_library
+
+    @property
+    def structured_library(self) -> "RejectionLibrary | None":
+        return self._structured_library
 
     # ------------------------------------------------------------------
     # 提交
@@ -172,8 +186,22 @@ class ApprovalWorkflow:
         *,
         reason_code: RejectReason,
         reason_text: str,
+        gap_metric: str = "",
+        gap_value: float | None = None,
+        gap_threshold: float | None = None,
+        next_action: str = "",
+        factor_signature: str = "",
     ) -> ApprovalTask:
-        """驳回 —— 必须带理由分类 + 自由文本。"""
+        """驳回 —— 必须带理由分类 + 自由文本。
+
+        **结构化字段（差距维度/差距数值/下一步）是可选的** ——
+        强制它们由 :class:`~quant4.harness.rejection_library.RejectionLibrary`
+        在入库时把关。
+
+        这里保持宽松是有意的：**驳回动作本身不应该被结构化要求阻塞**
+        （否则审批链会卡住），而是**入库时拒绝非结构化的记录**。
+        两层分工：审批层保证流程走通，库层保证知识有用。
+        """
         task = self._get(approval_id)
         if task.status is not ApprovalStatus.PENDING:
             raise IllegalTransition(
@@ -199,18 +227,44 @@ class ApprovalWorkflow:
             {"reason_code": reason_code.value, "reason_text": reason_text},
         )
         # 驳回理由进知识库（驳回理由库的来源）
-        self._rejection_library.append(
-            {
-                "approval_id": approval_id,
-                "subject_id": task.subject_id,
-                "tenant_id": task.tenant_id,
-                "gate_code": task.gate_code.value,
-                "reason_code": reason_code.value,
-                "reason_text": reason_text,
-                "approver": approver,
-                "timestamp": utc_now().isoformat(),
-            }
-        )
+        entry = {
+            "approval_id": approval_id,
+            "subject_id": task.subject_id,
+            "tenant_id": task.tenant_id,
+            "gate_code": task.gate_code.value,
+            "reason_code": reason_code.value,
+            "reason_text": reason_text,
+            "approver": approver,
+            "timestamp": utc_now().isoformat(),
+            "gap_metric": gap_metric,
+            "gap_value": gap_value,
+            "gap_threshold": gap_threshold,
+            "next_action": next_action,
+            "factor_signature": factor_signature,
+        }
+        self._rejection_library.append(entry)
+        # 结构化入库 —— 非结构化的记录会被拒绝入库（不影响审批本身）
+        if self._structured_library is not None:
+            try:
+                self._structured_library.record(
+                    approval_id=approval_id,
+                    subject_id=task.subject_id,
+                    tenant_id=task.tenant_id,
+                    gate_code=task.gate_code,
+                    reason_code=reason_code,
+                    reason_text=reason_text,
+                    approver=approver,
+                    gap_metric=gap_metric,
+                    gap_value=gap_value,
+                    gap_threshold=gap_threshold,
+                    next_action=next_action,
+                    factor_signature=factor_signature,
+                )
+            except ValidationError:
+                # 库层拒绝非结构化记录 —— 但不阻塞审批链。
+                # 审批已经生效，驳回已经发生；拒绝入库只意味着
+                # "这条驳回不会成为可检索的知识"。
+                self._rejected_from_library += 1
         return task
 
     def cancel(self, approval_id: str, actor: str) -> ApprovalTask:

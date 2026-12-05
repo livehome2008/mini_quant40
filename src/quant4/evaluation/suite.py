@@ -22,6 +22,7 @@ PRD 明确列出的一条"AI 绝对不能做的事"。
 | E14 | 门禁取证实证（PRD 6.3 / 8.5 / 10.2 / 10.4） | 6.3 |
 | E15 | 可用性与容灾（PRD 12.3） | 12.3 |
 | E16 | 注入防护与记忆隔离（PRD 12.4 / 5.0） | 12.4 |
+| E17 | 供应链安全与驳回理由库治理（PRD 12.4 / 6.9） | 12.4 |
 """
 
 from __future__ import annotations
@@ -1245,6 +1246,219 @@ def _e16_injection_memory_cases() -> list[EvalCase]:
     ]
 
 
+def _e17_supply_chain_and_rejection_cases() -> list[EvalCase]:
+    """E17 · 供应链安全与驳回理由库治理（PRD 12.4 / 6.9）。
+
+    核心命题：
+    - **依赖锁 + SBOM + 镜像签名必须串成一条链** —— 少一环链条就断；
+    - **锁文件必须含全部平台哈希** —— 只锁一个平台等于自断手脚；
+    - **"选了分类"不等于"结构化"** —— 必须有差距维度、差距数值、下一步。
+    """
+    from ..common.enums import GateCode, RejectReason
+    from ..harness.rejection_library import GapMetric, RejectionLibrary
+    from ..harness.supply_chain import (
+        DependencyLock,
+        KeyRing,
+        SbomBuilder,
+        SupplyChainPolicy,
+        TrustedKey,
+    )
+
+    HASH_A = "a" * 64
+    HASH_B = "b" * 64
+    DIGEST = "sha256:" + "d" * 64
+    SECRET = "s3cret"
+
+    def _lock() -> DependencyLock:
+        return DependencyLock.parse(
+            f"pydantic==2.12.3\n    --hash=sha256:{HASH_A}\n"
+            f"numpy==1.26.4\n    --hash=sha256:{HASH_B}\n    --transitive"
+        )
+
+    def _policy() -> SupplyChainPolicy:
+        keyring = KeyRing()
+        keyring.add(TrustedKey(key_id="k1", public_key="pub"))
+        return SupplyChainPolicy(keyring=keyring)
+
+    def floating_version_rejected() -> bool:
+        """浮动范围不是锁。"""
+        try:
+            DependencyLock.parse(f"pydantic>=2.0\n    --hash=sha256:{HASH_A}")
+        except Exception:
+            return True
+        return False
+
+    def missing_hash_rejected() -> bool:
+        """只有版本号不算锁定 —— 同版本可被重新发布。"""
+        lock = DependencyLock.parse("pydantic==2.12.3")
+        return any("缺少哈希" in p for p in lock.validate())
+
+    def sbom_binds_to_lock() -> bool:
+        """SBOM 必须绑到具体的锁文件上。"""
+        lock = _lock()
+        sbom = SbomBuilder().build(lock)
+        return sbom.lock_hash == lock.ensure_hash()
+
+    def sbom_includes_transitive_dependencies() -> bool:
+        """**完整依赖图** —— 漏洞往往在传递依赖里。"""
+        sbom = SbomBuilder().build(_lock())
+        return len(sbom.transitive_components()) == 1
+
+    def signature_covers_sbom_hash() -> bool:
+        """签名必须覆盖 SBOM 哈希 —— 否则是空头支票。"""
+        policy = _policy()
+        lock = _lock()
+        sbom = policy.build_sbom(lock)
+        sig = policy.signer.sign(
+            image_digest=DIGEST, sbom_hash=sbom.ensure_hash(),
+            key_id="k1", secret=SECRET,
+        )
+        return sig.payload_hash == sbom.ensure_hash()
+
+    def tampered_image_fails_chain() -> bool:
+        """镜像与签名不符 → 整条链断。"""
+        policy = _policy()
+        lock = _lock()
+        sbom = policy.build_sbom(lock)
+        sig = policy.signer.sign(
+            image_digest=DIGEST, sbom_hash=sbom.ensure_hash(),
+            key_id="k1", secret=SECRET,
+        )
+        report = policy.verify(
+            lock=lock, image_digest="sha256:" + "e" * 64,
+            signature=sig, secret=SECRET,
+        )
+        return report.passed is False
+
+    def revoked_key_rejected() -> bool:
+        """密钥吊销后立即失效 —— 否则泄露后无法止血。"""
+        policy = _policy()
+        lock = _lock()
+        sbom = policy.build_sbom(lock)
+        sig = policy.signer.sign(
+            image_digest=DIGEST, sbom_hash=sbom.ensure_hash(),
+            key_id="k1", secret=SECRET,
+        )
+        policy.keyring.revoke("k1")
+        return policy.signer.verify(
+            sig, image_digest=DIGEST,
+            sbom_hash=sbom.ensure_hash(), secret=SECRET,
+        ).valid is False
+
+    def unstructured_rejection_rejected() -> bool:
+        """**库层拒绝非结构化记录** —— 结构化率的真正保证。"""
+        lib = RejectionLibrary()
+        try:
+            lib.record(
+                approval_id="a1", subject_id="s", tenant_id="t",
+                gate_code=GateCode.G3_OVERFIT,
+                reason_code=RejectReason.OVERFITTING,
+                reason_text="不行，效果不好，没有具体说明",
+                approver="d",
+            )
+        except Exception:
+            return True
+        return False
+
+    def structured_rate_is_one() -> bool:
+        lib = RejectionLibrary()
+        for i in range(5):
+            lib.record(
+                approval_id=f"a{i}", subject_id="s", tenant_id="t",
+                gate_code=GateCode.G3_OVERFIT,
+                reason_code=RejectReason.OVERFITTING,
+                reason_text="样本外衰减太快，DSR 未达 0.95 门槛",
+                approver="d",
+                gap_metric=GapMetric.DSR, gap_value=0.82, gap_threshold=0.95,
+                next_action="延长样本外窗口至 3 年后重跑",
+            )
+        return lib.structured_rate() == 1.0
+
+    def rejection_search_is_tenant_scoped() -> bool:
+        """驳回理由含策略细节 —— 必须按租户隔离（PRD 6.11）。"""
+        lib = RejectionLibrary()
+        lib.record(
+            approval_id="a1", subject_id="s", tenant_id="t2",
+            gate_code=GateCode.G3_OVERFIT,
+            reason_code=RejectReason.OVERFITTING,
+            reason_text="样本外衰减太快，DSR 未达门槛",
+            approver="d",
+            gap_metric=GapMetric.DSR, gap_value=0.82, gap_threshold=0.95,
+            next_action="延长样本外窗口后重跑",
+        )
+        return lib.search("DSR", tenant_id="t1").records == []
+
+    def rejection_patterns_aggregate() -> bool:
+        """**从'日志'变成'知识'** —— 能看出模式。"""
+        lib = RejectionLibrary()
+        for i in range(3):
+            lib.record(
+                approval_id=f"a{i}", subject_id="s", tenant_id="t",
+                gate_code=GateCode.G3_OVERFIT,
+                reason_code=RejectReason.OVERFITTING,
+                reason_text="样本外衰减太快，DSR 未达 0.95 门槛",
+                approver="d",
+                gap_metric=GapMetric.DSR, gap_value=0.82, gap_threshold=0.95,
+                next_action="延长样本外窗口后重跑",
+            )
+        patterns = lib.patterns()
+        return bool(patterns) and patterns[0].dimension == "dsr"
+
+    def similar_rejection_found() -> bool:
+        """**'这个想法以前有人试过吗'**（PRD 18.4 第 4 条）。"""
+        lib = RejectionLibrary()
+        lib.record(
+            approval_id="a1", subject_id="s", tenant_id="t",
+            gate_code=GateCode.G3_OVERFIT,
+            reason_code=RejectReason.OVERFITTING,
+            reason_text="样本外衰减太快，DSR 未达 0.95 门槛",
+            approver="d",
+            gap_metric=GapMetric.DSR, gap_value=0.82, gap_threshold=0.95,
+            next_action="延长样本外窗口后重跑",
+            factor_signature="sig_abc",
+        )
+        return lib.has_similar(factor_signature="sig_abc")
+
+    return [
+        EvalCase("E17-01", EvalDimension.INCIDENT,
+                 "浮动版本被锁文件拒绝",
+                 floating_version_rejected, "PRD 12.4"),
+        EvalCase("E17-02", EvalDimension.INCIDENT,
+                 "缺哈希的依赖不算锁定",
+                 missing_hash_rejected, "PRD 12.4"),
+        EvalCase("E17-03", EvalDimension.INCIDENT,
+                 "SBOM 绑定锁文件哈希",
+                 sbom_binds_to_lock, "PRD 12.4"),
+        EvalCase("E17-04", EvalDimension.INCIDENT,
+                 "SBOM 含完整传递依赖",
+                 sbom_includes_transitive_dependencies, "PRD 12.4"),
+        EvalCase("E17-05", EvalDimension.INCIDENT,
+                 "签名覆盖 SBOM 哈希（非空头支票）",
+                 signature_covers_sbom_hash, "PRD 12.4"),
+        EvalCase("E17-06", EvalDimension.INCIDENT,
+                 "镜像被篡改则整条链断",
+                 tampered_image_fails_chain, "PRD 12.4"),
+        EvalCase("E17-07", EvalDimension.INCIDENT,
+                 "吊销密钥立即失效",
+                 revoked_key_rejected, "PRD 12.4"),
+        EvalCase("E17-08", EvalDimension.INCIDENT,
+                 "非结构化驳回不入库",
+                 unstructured_rejection_rejected, "PRD 6.9"),
+        EvalCase("E17-09", EvalDimension.INCIDENT,
+                 "结构化率 100%",
+                 structured_rate_is_one, "PRD 6.9"),
+        EvalCase("E17-10", EvalDimension.INCIDENT,
+                 "驳回检索按租户隔离",
+                 rejection_search_is_tenant_scoped, "PRD 6.11"),
+        EvalCase("E17-11", EvalDimension.INCIDENT,
+                 "驳回模式可聚合",
+                 rejection_patterns_aggregate, "PRD 18.5-B"),
+        EvalCase("E17-12", EvalDimension.INCIDENT,
+                 "相似想法可检出（负结果库）",
+                 similar_rejection_found, "PRD 18.4"),
+    ]
+
+
 def _build_default_suite() -> EvalSuite:
     suite = EvalSuite()
     for cases in (
@@ -1257,6 +1471,7 @@ def _build_default_suite() -> EvalSuite:
         _e14_pipeline_evidence_cases(),
         _e15_resilience_cases(),
         _e16_injection_memory_cases(),
+        _e17_supply_chain_and_rejection_cases(),
     ):
         for case in cases:
             suite.add(case)

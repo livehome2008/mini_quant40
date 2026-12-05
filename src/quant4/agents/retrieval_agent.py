@@ -23,6 +23,7 @@ from ..common.hashing import stable_id
 from ..domain.base import Artifact
 from ..errors import ReasonCode, ValidationError
 from ..harness.injection import InputSanitizer
+from ..harness.rejection_library import RejectionLibrary
 from .artifacts import RetrievalChunk, RetrievalResult
 from .base import BaseAgent, Task, TraceSpan
 
@@ -168,10 +169,24 @@ class RetrievalAgent(BaseAgent):
                         score=score,
                     )
                 )
-        # 驳回理由库也进入检索范围（本项目增量）
+        # 驳回理由库也进入检索范围（PRD 6.9 要求③）
+        # **按租户过滤** —— 驳回理由里含策略细节，不能跨租户检索（PRD 6.11）。
         if include_rejection_reasons:
             for item in rejection_library:
+                item_tenant = item.get("tenant_id")
+                if item_tenant and item_tenant != tenant_id:
+                    continue
                 text = f"{item.get('reason_code')} {item.get('reason_text')}"
+                # 结构化字段一并纳入检索 —— "差多少、怎么做能过"才是可检索的知识
+                gap_metric = item.get("gap_metric")
+                gap_value = item.get("gap_value")
+                next_action = item.get("next_action")
+                if gap_metric:
+                    text += f" {gap_metric}"
+                if gap_value is not None:
+                    text += f" {gap_value}"
+                if next_action:
+                    text += f" {next_action}"
                 if _matches(clean_query, text):
                     chunks.append(
                         RetrievalChunk(
@@ -206,4 +221,46 @@ class RetrievalAgent(BaseAgent):
         self._record_span(
             spans, self._span("retrieve", chunks=len(result.chunks), ok=True)
         )
+        return result
+
+    # ------------------------------------------------------------------
+    def retrieve_with_library(
+        self,
+        *,
+        tenant_id: str,
+        query: str,
+        library: RejectionLibrary,
+        limit: int = 5,
+        factor_signature: str = "",
+    ) -> RetrievalResult:
+        """从结构化驳回库检索（PRD 6.9 要求③ 的完整通路）。
+
+        与普通检索的区别：
+
+        1. **按租户隔离** —— 库级检索强制带 tenant_id；
+        2. **因子签名强命中** —— "这个想法以前有人试过吗"
+           （PRD 18.4 第 4 条：负结果库）；
+        3. **带上差距与下一步** —— 检索到的不是"结论"，
+           而是"差多少、怎么做能过"。
+        """
+        found = library.search(
+            query, tenant_id=tenant_id, limit=limit,
+            factor_signature=factor_signature,
+        )
+        entries = library.to_library_entries()
+        # 只保留本租户的条目
+        tenant_entries = [
+            e for e in entries
+            if not e.get("tenant_id") or e.get("tenant_id") == tenant_id
+        ]
+        result = self.retrieve(
+            tenant_id=tenant_id,
+            query=query,
+            limit=limit,
+            rejection_library=tenant_entries,
+        )
+        if found.similar_found and result.refused:
+            # 相似命中时不允许"未找到" —— 明确告知"以前有人试过"
+            result.refused = False
+            result.refusal_message = ""
         return result
