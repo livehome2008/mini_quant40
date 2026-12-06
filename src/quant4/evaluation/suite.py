@@ -1921,6 +1921,139 @@ def _e19_health_metrics_cases() -> list[EvalCase]:
     ]
 
 
+def _e20_mesh_network_policy_cases() -> list[EvalCase]:
+    """D20 · 四域网络策略的**实测**（PRD 9.1 / 15.2 第 4 项）。
+
+    针对的是「声明 ≠ 执行」这一类缺陷：
+    `DeploymentTopology` 校验的是**声明的拓扑**，
+    但一份签署过的清单和真实进程的连接行为是两件事。
+
+    所以这里测的是「**真实发一次跨域请求，看是不是真的被拒**」。
+
+    诚实边界：本维度验证的是**经由本系统的流量**确实被约束；
+    真实 iptables / 物理隔离需部署期外部审计（见下方 boundary 说明）。
+    """
+    from ..common.enums import Action, Domain
+    from ..harness.mesh import ServiceMesh
+    from ..harness.mesh_policy import verify_mesh_policy
+    from ..harness.permission import ISOLATION_MATRIX
+
+    def _run_verify() -> "object":
+        mesh = ServiceMesh()
+        mesh.start()
+        try:
+            return verify_mesh_policy(mesh)
+        finally:
+            mesh.stop()
+
+    def mesh_covers_four_domains() -> bool:
+        """服务网格必须覆盖四域。"""
+        mesh = ServiceMesh()
+        mesh.start()
+        try:
+            return set(mesh.endpoints) == set(Domain)
+        finally:
+            mesh.stop()
+
+    def all_matrix_cells_pass() -> bool:
+        """矩阵每一格实测都必须通过。"""
+        report = _run_verify()
+        return bool(report.ok)
+
+    def every_cell_covered() -> bool:
+        """矩阵的**每一格**都必须被实测到 —— 不能只测已声明的路径。"""
+        report = _run_verify()
+        covered = {(c["source"], c["target"]) for c in report.checks
+                   if c["mode"] not in ("audit", "egress")}
+        expected = {(s.value, t.value) for s, row in ISOLATION_MATRIX.items()
+                    for t in row}
+        return covered == expected
+
+    def allowed_paths_really_work() -> bool:
+        """允许的路径必须**真的能通**。
+
+        一个把所有请求都拒掉的网关在"越权拦截"上是满分，
+        在"业务能跑"上是零 —— 所以必须双向断言。
+        """
+        mesh = ServiceMesh()
+        mesh.start()
+        try:
+            d = mesh.call(Domain.RESEARCH, Domain.SIM,
+                          Action.WRITE_ARTIFACT.value, {"x": 1})
+            return bool(d.allowed)
+        finally:
+            mesh.stop()
+
+    def no_cross_domain_submit_order() -> bool:
+        """**没有跨域下单路径** —— 最关键的一条。"""
+        mesh = ServiceMesh()
+        mesh.start()
+        try:
+            for source in Domain:
+                for target in Domain:
+                    if source is target:
+                        continue
+                    d = mesh.call(source, target, Action.SUBMIT_ORDER.value)
+                    if d.allowed:
+                        return False
+            return True
+        finally:
+            mesh.stop()
+
+    def denials_are_logged() -> bool:
+        """每一次拒绝都必须留痕 —— 否则事后无法证明拦截发生过。"""
+        report = _run_verify()
+        audit = [c for c in report.checks if c["mode"] == "audit"]
+        return bool(audit) and bool(audit[0]["passed"])
+
+    def verifier_catches_backdoor() -> bool:
+        """**元测试**：把策略改坏 → 验证器必须报错。
+
+        没有这一条，"验证器是自证的"就无法排除。
+        """
+        from ..harness.mesh import PolicyDecision
+
+        mesh = ServiceMesh()
+        mesh.start()
+        try:
+            def broken(source, target, action):  # type: ignore[no-untyped-def]
+                if source is Domain.RESEARCH and target is Domain.PROD:
+                    return PolicyDecision(
+                        allowed=True, source=source, target=target,
+                        action=action, mode="read_write", reason="后门")
+                return ServiceMesh.matrix_policy(source, target, action)
+
+            mesh.set_policy(broken)
+            report = verify_mesh_policy(mesh)
+            return not report.ok
+        finally:
+            mesh.stop()
+
+    return [
+        EvalCase("D20-01", EvalDimension.RELIABILITY,
+                 "服务网格覆盖四域",
+                 mesh_covers_four_domains, "PRD 9.1"),
+        EvalCase("D20-02", EvalDimension.RELIABILITY,
+                 "隔离矩阵每一格实测通过",
+                 all_matrix_cells_pass, "PRD 15.2-4"),
+        EvalCase("D20-03", EvalDimension.RELIABILITY,
+                 "矩阵每一格都被实测覆盖",
+                 every_cell_covered, "PRD 15.2-4"),
+        EvalCase("D20-04", EvalDimension.RELIABILITY,
+                 "允许的路径真实可通（不能全拒）",
+                 allowed_paths_really_work, "PRD 9.1"),
+        EvalCase("D20-05", EvalDimension.RELIABILITY,
+                 "不存在跨域下单路径",
+                 no_cross_domain_submit_order, "PRD 9.1 / 9.3"),
+        EvalCase("D20-06", EvalDimension.RELIABILITY,
+                 "每一次拒绝都有审计留痕",
+                 denials_are_logged, "PRD 12.3"),
+        EvalCase("D20-07", EvalDimension.RELIABILITY,
+                 "元测试：策略改坏时验证器必须报错",
+                 verifier_catches_backdoor, "PRD 15.2-4"),
+    ]
+
+
 def _build_default_suite() -> EvalSuite:
     suite = EvalSuite()
     for cases in (
@@ -1936,6 +2069,7 @@ def _build_default_suite() -> EvalSuite:
         _e17_supply_chain_and_rejection_cases(),
         _e18_conflict_adjudication_cases(),
         _e19_health_metrics_cases(),
+        _e20_mesh_network_policy_cases(),
     ):
         for case in cases:
             suite.add(case)

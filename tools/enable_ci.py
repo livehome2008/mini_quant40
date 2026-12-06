@@ -94,7 +94,18 @@ def check() -> int:
     else:
         print("[OK] 供应链")
 
-    # 4. 单元测试
+    # 4. 四域网络策略实测（PRD 9.1 / 15.2 第 4 项）
+    print("[..] 校验四域网络策略")
+    rc = subprocess.run(
+        [sys.executable, "tools/serve_mesh.py"], cwd=ROOT
+    ).returncode
+    if rc != 0:
+        print("[FAIL] 四域网络策略实测未通过", file=sys.stderr)
+        failures += 1
+    else:
+        print("[OK] 四域网络策略")
+
+    # 5. 单元测试
     print("[..] 校验单元测试")
     rc = subprocess.run(
         [sys.executable, "-m", "pytest", "-q"], cwd=ROOT

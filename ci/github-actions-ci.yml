@@ -33,6 +33,26 @@ jobs:
       - name: M1 一票否决清单
         run: python -c "import sys; sys.path.insert(0,'src'); from quant4.harness.acceptance import VetoChecker; r=VetoChecker().run(); d=r.to_dict(); print(f\"VETO {d['total'] - len(d['failed'])}/{d['total']}\"); sys.exit(0 if r.all_green else 1)"
 
+  # 四域网络策略实测 —— PRD 9.1 / 15.2 第 4 项
+  #
+  # **独立 job**：网络隔离的失效不能被"测试都过了"掩盖，
+  # 所以它必须能在不跑其他 job 的情况下单独失败。
+  network-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.lock --require-hashes
+
+      - name: 安装本包
+        run: pip install -e . --no-deps
+
+      - name: 四域服务网格 —— 启动并实测网络策略
+        run: python tools/serve_mesh.py --verbose
+
   # 供应链校验 —— PRD 12.4
   # **独立 job**：它必须能在不跑测试的情况下单独失败，
   # 否则"依赖锁"就只是个摆设文件。

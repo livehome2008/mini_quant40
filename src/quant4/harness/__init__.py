@@ -196,6 +196,20 @@ from .topology import (
     reference_topology,
     verify_topology,
 )
+from .mesh import (
+    MODE_ACTIONS,
+    AccessLogEntry,
+    DomainEndpoint,
+    PolicyDecision,
+    ServiceMesh,
+    ServiceMeshReport,
+    start_mesh,
+)
+from .mesh_policy import (
+    EXPECTED_MATRIX_BEHAVIOR,
+    assert_mesh_policy_enforced,
+    verify_mesh_policy,
+)
 from .resilience import (
     RTO_BUDGET_SECONDS,
     SLA_TARGETS,
@@ -554,6 +568,16 @@ __all__ = [
     "verify_topology",
     "assert_topology_enforced",
     "reference_topology",
+    "ServiceMesh",
+    "ServiceMeshReport",
+    "DomainEndpoint",
+    "PolicyDecision",
+    "AccessLogEntry",
+    "MODE_ACTIONS",
+    "start_mesh",
+    "verify_mesh_policy",
+    "assert_mesh_policy_enforced",
+    "EXPECTED_MATRIX_BEHAVIOR",
     # 权限快照 diff（PRD 9.4）
     "PermissionSnapshot",
     "PermissionDiff",
