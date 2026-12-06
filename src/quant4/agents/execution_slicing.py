@@ -492,7 +492,7 @@ class ExecutionSlicer:
         父订单的授权**不能**覆盖子单：授权是单次用后即焚的。
         """
         children: list[OrderSpec] = []
-        for s in plan.slices:
+        for seq, s in enumerate(plan.slices, start=1):
             child = OrderSpec(
                 tenant_id=order.tenant_id,
                 strategy_id=order.strategy_id,
@@ -505,6 +505,11 @@ class ExecutionSlicer:
                 algo=order.algo,
                 urgency=order.urgency,
                 domain=order.domain,
+                # **必须带上母单与切片序号** ——
+                # 否则相同数量的切片会派生出相同的 order_id，
+                # 而授权是绑定 order_id 的一单一令（见 OrderSpec 字段注释）。
+                parent_order_id=order.order_id,
+                slice_seq=seq,
             )
             children.append(child)
         return children
@@ -552,3 +557,22 @@ class ExecutionSlicer:
                     f"子单价格被篡改: {child.limit_price} != {order.limit_price}",
                     reason_code=ReasonCode.SCHEMA_INVALID,
                 )
+            # 母单关联必须一致 —— **可被篡改就等于可绕过**。
+            # 如果子单可以自称来自别的母单（或不来自母单），
+            # 那么"一单一令"的授权范围就被动摇了。
+            if child.parent_order_id != order.order_id:
+                raise SlicingError(
+                    f"子单母单关联被篡改: {child.parent_order_id} "
+                    f"!= {order.order_id}",
+                    reason_code=ReasonCode.SCHEMA_INVALID,
+                )
+
+        # **子单 ID 必须互不相同** —— 一单一令的粒度是 order_id，
+        # 相同 ID 的子单会共用一份授权。
+        ids = [c.order_id for c in children]
+        if len(set(ids)) != len(ids):
+            dup = len(ids) - len(set(ids))
+            raise SlicingError(
+                f"子单 order_id 重复 {dup} 个 —— 一单一令的授权粒度会被破坏",
+                reason_code=ReasonCode.SCHEMA_INVALID,
+            )

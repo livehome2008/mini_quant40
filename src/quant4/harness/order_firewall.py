@@ -95,6 +95,23 @@ class OrderSpec(BaseModel):
     account_id: str = Field(min_length=1)
     domain: Domain = Domain.PROD
 
+    #: 母单 ID —— **仅拆单子单有值**。
+    #:
+    #: **为什么需要它**（这是一个真实修过的 bug）：
+    #: ``order_id`` 由**内容**派生，而切片后多个子单可能
+    #: **数量完全相同**（TWAP 均分时尤其明显）——
+    #: 120 笔子单只派生出 2 个不同的 ``order_id``。
+    #:
+    #: 后果很严重：授权是**一单一令**且绑定 ``order_id``，
+    #: 所以一份授权会同时"授权"几十笔子单，
+    #: 防火墙的 ``grant.order_id != spec.order_id`` 检查形同虚设，
+    #: 审计链也分不清哪一笔子单被授权过。
+    #:
+    #: 所以 ID 派生必须覆盖**母单 + 切片序号**。
+    parent_order_id: str = ""
+    #: 母单下的切片序号（从 1 开始）
+    slice_seq: int = Field(default=0, ge=0)
+
     @model_validator(mode="after")
     def _check_price(self) -> "OrderSpec":
         if self.price_type is PriceType.LIMIT and self.limit_price is None:
@@ -129,6 +146,11 @@ class OrderSpec(BaseModel):
                 "algo": self.algo.value,
                 "urgency": self.urgency.value,
                 "account_id": self.account_id,
+                # 母单与切片序号 —— **拆单子单的唯一性来源**。
+                # 缺了它，相同数量的切片会共用 order_id，
+                # 一单一令的授权就会一次性覆盖多笔子单（见字段注释）。
+                "parent_order_id": self.parent_order_id,
+                "slice_seq": self.slice_seq,
             },
         )
 
@@ -214,8 +236,20 @@ class DeterministicRiskEngine:
         )
 
         # 3. 单票集中度
+        # **单位必须一致** —— 这是修过的一个真实 bug。
+        #
+        # 原来的算法是 ``(current_position_value + abs(spec.qty)) / portfolio_value``：
+        # 把**股数**加到**金额**上再除以**金额**。
+        # 结果是 100 万组合买入 1000 股（名义 1.05 万元，占比 1.05%），
+        # 算出来的集中度只有 0.1% —— **低估了 10 倍**。
+        #
+        # 后果是**风控被静默削弱**：真正顶破单票上限的订单可能通过。
+        #
+        # 正确做法：本次下单的名义金额 = qty × 价格，
+        # 与现有持仓金额相加后再除以组合市值。
+        order_notional = abs(spec.qty) * (spec.limit_price or 0.0)
         position_pct = (
-            (current_position_value + abs(spec.qty)) / portfolio_value
+            (current_position_value + order_notional) / portfolio_value
             if portfolio_value > 0
             else 1.0
         )
