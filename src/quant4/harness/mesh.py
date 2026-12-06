@@ -99,8 +99,22 @@ __all__ = [
 ]
 
 
-#: 矩阵模式 → 允许的动作集合
-#:
+def _esc(text: str) -> str:
+    """HTML 转义。
+
+    页面上的每个字段都来自请求路径等外部输入 ——
+    **不转义就是反射型 XSS**。
+    这层不做业务逻辑，但"不做业务逻辑"不等于"可以不过滤"。
+    """
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+#: 矩阵模式 → 允许的动作集合#:
 #: ``None`` = 无路径（任何动作都拒绝）。
 #: ``"read_only"`` = 只允许读类动作。
 #: ``"write_only"`` = 只允许写类动作。
@@ -197,6 +211,22 @@ class _Handler(BaseHTTPRequestHandler):
     真正的业务逻辑不在这层 —— 本模块验证的是
     **网络策略**（能不能连、连了会不会被拒），
     不是业务语义。
+
+    ## 为什么要区分浏览器与 API 客户端
+
+    浏览器拿到 \`Content-Type: application/json\` 时**不会渲染** ——
+    Chrome 直接把响应当文件下载，页面于是变成一片空白。
+
+    第一次实现就是这样的：\`curl\` 看着一切正常，
+    但浏览器打开是白页 —— **只在浏览器里才发现的问题**。
+
+    所以：
+
+    - 带 \`Accept: text/html\` 的请求（浏览器）→ 返回**真 HTML 页面**；
+    - 其余（\`curl\`、脚本、API 客户端）→ 返回 \`application/json\`。
+
+    同一份数据，两种呈现。**不改变任何策略判定逻辑** ——
+    这层只管"怎么呈现"，不影响隔离矩阵怎么判。
     """
 
     server_version = "Quant4Domain/1.0"
@@ -204,7 +234,16 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A003
         """静默默认的 stderr 日志（噪声会淹没审计输出）。"""
 
+    # ------------------------------------------------------------------
+    def _wants_html(self) -> bool:
+        """客户端要的是网页吗？"""
+        accept = self.headers.get("Accept", "")
+        return "text/html" in accept
+
     def _respond(self, status: int, payload: dict[str, Any]) -> None:
+        if self._wants_html():
+            self._respond_html(status, payload)
+            return
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -212,6 +251,53 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # ------------------------------------------------------------------
+    def _respond_html(self, status: int, payload: dict[str, Any]) -> None:
+        """返回一个人能读的网页。
+
+        **只呈现数据，不加任何业务逻辑** ——
+        页面上的每个字段都直接来自 payload。
+        """
+        domain = getattr(self.server, "domain", None)
+        domain_name = domain.value if domain else "unknown"
+        rows = "".join(
+            f"<tr><th>{_esc(k)}</th><td>{_esc(str(v))}</td></tr>"
+            for k, v in payload.items()
+        )
+        html = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Quant 4.0 · {domain_name} 域</title>
+<style>
+ body {{ font: 15px/1.6 -apple-system, "PingFang SC", sans-serif;
+        margin: 40px auto; max-width: 720px; color: #1a1a1a; }}
+ h1 {{ font-size: 20px; margin: 0 0 4px; }}
+ .sub {{ color: #666; font-size: 13px; margin-bottom: 24px; }}
+ table {{ border-collapse: collapse; width: 100%; }}
+ th, td {{ text-align: left; padding: 8px 12px; border-bottom: 1px solid #e5e5e5; }}
+ th {{ width: 150px; color: #555; font-weight: 500; }}
+ code {{ background: #f5f5f5; padding: 2px 6px; border-radius: 4px; }}
+ .tag {{ display:inline-block; background:#e8f4ea; color:#1a7f37;
+        padding:2px 10px; border-radius:10px; font-size:12px; }}
+</style>
+</head>
+<body>
+<h1>Quant 4.0 · {domain_name} 域</h1>
+<div class="sub">PRD 9.1 四域隔离模型 —— <span class="tag">独立进程 · 独立端口</span></div>
+<table>{rows}</table>
+<p class="sub">API 客户端请带 <code>Accept: application/json</code>（或不带 Accept）返回 JSON。</p>
+</body>
+</html>
+"""
+        body = html.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    # ------------------------------------------------------------------
     def do_GET(self) -> None:  # noqa: N802
         domain = getattr(self.server, "domain", None)
         self._respond(200, {

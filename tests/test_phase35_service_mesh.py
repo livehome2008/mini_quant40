@@ -72,6 +72,67 @@ class TestMeshLifecycle:
             with urllib.request.urlopen(ep.url("/"), timeout=5) as r:
                 assert r.status == 200
 
+    def test_browser_gets_html_not_json(self, mesh: ServiceMesh) -> None:
+        """**浏览器必须拿到 HTML** —— 否则打开是一片空白。
+
+        这是一个真实踩过的坑：实现返回
+        ``Content-Type: application/json``，``curl`` 看着完全正常，
+        但 Chrome 会把 JSON 当**文件下载**，页面直接白屏。
+
+        同一个坑只在**浏览器里**才暴露 ——
+        所以必须有一条显式的测试盯着。
+        """
+        import urllib.request
+
+        ep = mesh.endpoint(Domain.RESEARCH)
+        req = urllib.request.Request(
+            ep.url("/"), headers={"Accept": "text/html,application/xhtml+xml"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            ctype = r.headers.get("Content-Type", "")
+            body = r.read().decode("utf-8")
+        assert "text/html" in ctype, ctype
+        assert "<html" in body.lower()
+        assert "research" in body
+
+    def test_api_client_still_gets_json(self, mesh: ServiceMesh) -> None:
+        """**API 客户端仍然拿到 JSON** —— 不能为了网页把接口改坏。"""
+        import urllib.request
+
+        ep = mesh.endpoint(Domain.SIM)
+        req = urllib.request.Request(
+            ep.url("/"), headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            ctype = r.headers.get("Content-Type", "")
+            body = r.read().decode("utf-8")
+        assert "application/json" in ctype, ctype
+        assert body.strip().startswith("{")
+
+    def test_default_accept_gets_json(self, mesh: ServiceMesh) -> None:
+        """不带 Accept 头（脚本/curl）→ JSON。"""
+        import urllib.request
+
+        ep = mesh.endpoint(Domain.PROD)
+        with urllib.request.urlopen(ep.url("/"), timeout=5) as r:
+            ctype = r.headers.get("Content-Type", "")
+        assert "application/json" in ctype, ctype
+
+    def test_html_output_is_escaped(self, mesh: ServiceMesh) -> None:
+        """页面里的字段来自请求路径 → **必须转义**。
+
+        不转义就是反射型 XSS。"这层不做业务逻辑"
+        不等于"可以不过滤"。
+        """
+        import urllib.request
+
+        ep = mesh.endpoint(Domain.RESEARCH)
+        req = urllib.request.Request(
+            ep.url("/<script>alert(1)</script>"),
+            headers={"Accept": "text/html"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            body = r.read().decode("utf-8")
+        assert "<script>alert(1)</script>" not in body
+        assert "&lt;script&gt;" in body
+
     def test_stop_releases_resources(self) -> None:
         m = ServiceMesh()
         m.start()

@@ -249,6 +249,18 @@ python tools/serve_mesh.py --serve    # 起服务并保持运行（Ctrl-C 退出
 python tools/serve_mesh.py --json     # 额外输出 JSON 报告
 ```
 
+**浏览器与 API 客户端都能用**：
+
+| 客户端 | `Accept` 头 | 返回 |
+|---|---|---|
+| 浏览器 | `text/html` | **HTML 页面**（可直接打开看） |
+| `curl` / 脚本 | 不带，或 `application/json` | `application/json` |
+
+> 这里踩过一个坑：最初统一返回 `application/json`，
+> `curl` 看着完全正常，但 **Chrome 会把 JSON 当文件下载，页面直接白屏**。
+> 这个 bug **只在浏览器里才暴露** —— 所以现在有一条测试专门盯着
+> "浏览器必须拿到 HTML"，另一条盯着"API 客户端仍然拿到 JSON"。
+
 实测项 **66 条**，覆盖：
 
 | 检查 | 说明 |
